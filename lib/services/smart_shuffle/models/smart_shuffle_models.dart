@@ -66,7 +66,96 @@ class SmartShuffleCandidate {
   final String? reason;
   final Map<String, dynamic> extra;
 
-  /// Stable cache/dedup key derived from [source] when non-empty, else [id].
+  static final RegExp mashupSeparatorPattern = RegExp(
+    r'\s+(?:x|×|vs\.?)\s+|\s*/\s*',
+    caseSensitive: false,
+  );
+  static final RegExp editOrMashupTitlePattern = RegExp(
+    r'\b(slowed|ultra\s*slowed|sped\s*up|speed\s*up|reverb|mashup|nightcore|tiktok|tik\s*tok)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _editNoiseInComponentPattern = RegExp(
+    r'\b(slowed|ultra|sped\s*up|speed\s*up|reverb|mashup|nightcore|tiktok|tik\s*tok|edit|remix|version|ver\.?|audio|loop)\b',
+    caseSensitive: false,
+  );
+
+  /// Returns true if [title] looks like a mashup (`A x B`) or slowed/sped-up/
+  /// reverb community edit whose uploader artist may be a small re-uploader.
+  static bool isMashupOrEditTitle(String title) {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) return false;
+    return editOrMashupTitlePattern.hasMatch(trimmed) ||
+        mashupSeparatorPattern.hasMatch(trimmed);
+  }
+
+  /// Extracts underlying song phrases from mashup/edit titles such as
+  /// `"brooklynbloodpop x vacation bible school (slowed)"` ->
+  /// `["brooklynbloodpop", "vacation bible school"]`.
+  static List<String> extractMashupOrEditComponents(String title) {
+    final cleaned = title
+        .replaceAll(_decorativeBracketPattern, ' ')
+        .replaceAll(_editNoiseInComponentPattern, ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return const <String>[];
+    final parts = cleaned
+        .split(mashupSeparatorPattern)
+        .map(
+          (p) => p
+              .replaceAll(_nonWordSpacePattern, ' ')
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim(),
+        )
+        .where((p) => p.length >= 3)
+        .toList(growable: false);
+    if (parts.isEmpty) return <String>[cleaned];
+    return parts.take(3).toList(growable: false);
+  }
+
+  static final RegExp _distinctVariantPattern = RegExp(
+    r'\b(slowed|reverb|sped\s*up|nightcore|instrumental|acoustic|live|karaoke|remix)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _decorativeBracketPattern = RegExp(
+    r'[\(\[][^\)\]]*[\)\]]',
+  );
+  static final RegExp _nonWordSpacePattern = RegExp(r'[^\p{L}\p{N}\s]', unicode: true);
+
+  /// Unified cache/in-flight deduplication key normalized across punctuation
+  /// and decorative parentheticals while keeping distinct audio variants separate.
+  static String normalizedSongKey({
+    required String title,
+    required String artist,
+  }) {
+    String cleanTitle = title.trim().toLowerCase();
+    cleanTitle = cleanTitle.replaceAllMapped(_decorativeBracketPattern, (m) {
+      final segment = m.group(0) ?? '';
+      return _distinctVariantPattern.hasMatch(segment) ? ' $segment ' : ' ';
+    });
+    cleanTitle = cleanTitle
+        .replaceAll(_nonWordSpacePattern, ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    var primaryArtist = artist.trim().toLowerCase();
+    final splitMatch = RegExp(
+      r'\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bx\b)\s*',
+      caseSensitive: false,
+    ).firstMatch(primaryArtist);
+    if (splitMatch != null && splitMatch.start > 0) {
+      primaryArtist = primaryArtist.substring(0, splitMatch.start).trim();
+    }
+    primaryArtist = primaryArtist
+        .replaceAll(_nonWordSpacePattern, ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    if (cleanTitle.isEmpty && primaryArtist.isEmpty) return '';
+    return 'song:$primaryArtist|$cleanTitle';
+  }
+
+  /// Stable cache/dedup key derived from [source] when a real path/URI, else
+  /// a unified normalized song key so Play Now and Smart Shuffle share cache.
   String get trackKey {
     if (source.startsWith('/') ||
         source.contains('://') ||
@@ -74,12 +163,9 @@ class SmartShuffleCandidate {
         source.startsWith('file:')) {
       return source;
     }
-    final normTitle = title.trim().toLowerCase();
-    final normArtist = artist.trim().toLowerCase();
-    if (id.isNotEmpty) {
-      return '${id.trim()}|$normTitle|$normArtist';
-    }
-    return '$normTitle|$normArtist';
+    final unified = normalizedSongKey(title: title, artist: artist);
+    if (unified.isNotEmpty) return unified;
+    return id.trim();
   }
 
   SmartShuffleCandidate copyWith({

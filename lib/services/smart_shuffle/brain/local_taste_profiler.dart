@@ -356,7 +356,9 @@ class LocalTasteProfiler {
       }
     }
 
-    if (isDismissed) {
+    final trackRecForBlacklist = songKey != '|' ? _tracks[songKey] : null;
+    if (isDismissed ||
+        (trackRecForBlacklist != null && trackRecForBlacklist.skipCount >= 2)) {
       _addBlacklistedTrackKeys(
         source: event.source,
         trackId: event.trackId,
@@ -586,14 +588,26 @@ class LocalTasteProfiler {
       }
     }
 
-    // 2. Track affinity (rewards replays/completions, penalizes early skips).
+    // 2. Track affinity + strong suppression for recent plays & skips.
     final songKey = _songKey(candidate.artist, candidate.title);
     final trackRec = _tracks[songKey];
     if (trackRec != null) {
       total += (trackRec.decayedScore(nowMs) / 10.0).clamp(-0.60, 0.30);
+      if (trackRec.skipCount > 0 &&
+          nowMs - trackRec.updatedAtMs < const Duration(days: 7).inMilliseconds) {
+        total -= 0.75;
+      }
     } else {
       // Slight novelty boost for unheard tracks so discovery breathes.
       total += 0.06;
+    }
+    final recentWindowMs = const Duration(hours: 4).inMilliseconds;
+    for (final recentItem in _recentHistory) {
+      if (nowMs - recentItem.occurredAtMs > recentWindowMs) break;
+      if (_songKey(recentItem.artist, recentItem.title) == songKey) {
+        total -= 0.45;
+        break;
+      }
     }
 
     // 3. Genre affinity + session genre continuity + time-of-day genre match.

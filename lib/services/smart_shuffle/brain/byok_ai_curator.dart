@@ -294,6 +294,11 @@ class ByokAiCurator {
         'Strictly preserve sonic instrumentation, vocal/instrumental texture, '
         'and energy/intensity (never jump from quiet solo piano or ambient '
         'into loud orchestral battle choirs, heavy rock, or aggressive beats). '
+        'If webContext.isMashupOrEdit is true or currentTrack is a mashup '
+        '(A x B) or slowed/ultra-slowed/sped-up/reverb edit, anchor on '
+        'webContext.underlyingTracks, titleComponents, and playlistCoOccurrence '
+        'for the underlying songs\' subculture and edit aesthetic rather than '
+        'a small re-uploader\'s artist name or unrelated generic gym hardstyle. '
         'Strongly prefer live co-occurring tracks in webContext '
         '(playlistCoOccurrence, albumCoOccurrence, extensionRelated) and '
         'fitting candidates over guessing unrelated older tracks from memory. '
@@ -401,13 +406,22 @@ class ByokAiCurator {
         final item = shortlist[i];
         seenSongKeys.add(_songKey(item.artist, item.title));
         final adj = boosts[i];
+        final isCoOccurrence = item.extra.containsKey('coOccurrenceSource');
         if (adj != null) {
+          final verified = adj.boost >= 0.45;
           result.add(
             item.copyWith(
-              score: item.score + adj.boost * 0.65,
+              score: item.score + adj.boost * 0.65 - (verified ? 0.0 : 0.20),
               reason: adj.reason ?? item.reason,
+              extra: <String, dynamic>{
+                ...item.extra,
+                if (verified) 'aiVerified': true,
+              },
             ),
           );
+        } else if (boosts.isNotEmpty && !isCoOccurrence) {
+          // Demote raw artist/top graph dumps that the AI chose not to boost.
+          result.add(item.copyWith(score: item.score - 0.25));
         } else {
           result.add(item);
         }

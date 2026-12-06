@@ -86,6 +86,10 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
 
   final Map<String, SmartShuffleCandidate> _knownCandidates =
       <String, SmartShuffleCandidate>{};
+  final Map<String, SmartShuffleCandidate> _sessionPlayedBySongKey =
+      <String, SmartShuffleCandidate>{};
+  final Map<String, SmartShuffleCandidate> _sessionDismissedBySongKey =
+      <String, SmartShuffleCandidate>{};
 
   Future<void>? _initFuture;
   bool _syncingPlayerShuffle = false;
@@ -258,6 +262,7 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     _lastPrefetchedTrackKey = null;
     _lastTopUpAttemptAt = null;
     _noMatchBackoffUntil = null;
+    _sessionPlayedBySongKey.clear();
   }
 
   void _syncHandlerMode(SmartShuffleMode mode) {
@@ -317,10 +322,12 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     _lastPrefetchedTrackKey = null;
     _lastTopUpAttemptAt = null;
     _noMatchBackoffUntil = null;
+    final currentCandidate = _candidateFromMedia(current);
+    _recordSessionPlayed(currentCandidate);
     if (_preserveAnchorOnNextTrackChange) {
       _preserveAnchorOnNextTrackChange = false;
-    } else if (!current.smartShuffle || _anchoredSeedCandidate == null) {
-      _anchoredSeedCandidate = _candidateFromMedia(current);
+    } else if (!current.smartShuffle && _anchoredSeedCandidate == null) {
+      _anchoredSeedCandidate = currentCandidate;
     }
     final activeKey = _trackKeyForMedia(current);
     final upcomingKeys = [
@@ -471,10 +478,12 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     }
 
     final currentCandidate = _candidateFromMedia(current);
+    _recordSessionPlayed(currentCandidate);
     final seedCandidate = _anchoredSeedCandidate ?? currentCandidate;
-    final recentCandidates = [
-      for (final item in recent) _candidateFromMedia(item),
-    ];
+    final recentCandidates = _mergeSessionRecentHistory(
+      recent,
+      currentCandidate,
+    );
     final picked = await brain.pickNextTracks(
       currentTrack: seedCandidate,
       recentHistory: recentCandidates,
@@ -562,11 +571,13 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     if (!isSmartShuffleActive || !current.kind.isSong) {
       return const <PlayableMedia>[];
     }
-    final seedCandidate =
-        _anchoredSeedCandidate ?? _candidateFromMedia(current);
+    final currentCandidate = _candidateFromMedia(current);
+    _recordSessionPlayed(currentCandidate);
+    final seedCandidate = _anchoredSeedCandidate ?? currentCandidate;
+    final mergedRecent = _mergeSessionRecentHistory(recent, currentCandidate);
     var picked = await brain.pickNextTracks(
       currentTrack: seedCandidate,
-      recentHistory: [for (final item in recent) _candidateFromMedia(item)],
+      recentHistory: mergedRecent,
       upcomingQueue: [for (final item in upcoming) _candidateFromMedia(item)],
       config: config,
       count: 14,
@@ -576,7 +587,7 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
       prefetcher.clearFailureCooldown();
       picked = await brain.pickNextTracks(
         currentTrack: seedCandidate,
-        recentHistory: [for (final item in recent) _candidateFromMedia(item)],
+        recentHistory: mergedRecent,
         upcomingQueue: [for (final item in upcoming) _candidateFromMedia(item)],
         config: config,
         count: 14,
@@ -616,12 +627,13 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     required int listenedMs,
   }) {
     if (!media.kind.isSong) return;
+    final outcomeCandidate = _candidateFromMedia(media);
+    _recordSessionPlayed(outcomeCandidate);
     if (skipped && listenedMs < 25000) {
-      // Keep the session anchored on the genuine seed track on quick skips.
+      // Never shift the permanent anchor on quick skips; also prevent this
+      // skipped song from repeating in the same session.
       _preserveAnchorOnNextTrackChange = true;
-    } else if (!media.smartShuffle && (completed || listenedMs >= 25000)) {
-      _preserveAnchorOnNextTrackChange = false;
-      _anchoredSeedCandidate = _candidateFromMedia(media);
+      _recordSessionDismissed(outcomeCandidate);
     }
     final kind = completed
         ? TrackFeedbackKind.completed
@@ -687,6 +699,7 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
 
   Future<void> dismissCandidate(SmartShuffleCandidate candidate) async {
     await initialize();
+    _recordSessionDismissed(candidate);
     await tasteProfiler.blacklistTrack(candidate);
     final event = TrackFeedbackEvent(
       trackId: candidate.id,
@@ -803,8 +816,9 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     SmartShuffleCandidate candidate,
   ) async {
     await initialize();
+    onManualQueueReset();
     _rememberCandidate(candidate);
-    _preserveAnchorOnNextTrackChange = false;
+    _recordSessionPlayed(candidate);
     _anchoredSeedCandidate = candidate;
     _setResolvingKeys(<String>[candidate.trackKey], true);
     SmartShuffleDebugLog.instance.log(
@@ -826,7 +840,10 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
         'PlayNow',
         'Ready "${candidate.title}" -> playing from cache',
       );
-      return _playableFromCandidate(candidate.copyWith(cachedLocalPath: path));
+      return _playableFromCandidate(
+        candidate.copyWith(cachedLocalPath: path),
+        smartShuffle: false,
+      );
     } finally {
       _setResolvingKeys(<String>[candidate.trackKey], false);
     }
@@ -1067,7 +1084,43 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     }
   }
 
-  PlayableMedia _playableFromCandidate(SmartShuffleCandidate candidate) {
+  String _songIdentityKey(SmartShuffleCandidate candidate) =>
+      '${candidate.artist.trim().toLowerCase()}|${candidate.title.trim().toLowerCase()}';
+
+  void _recordSessionPlayed(SmartShuffleCandidate candidate) {
+    final key = _songIdentityKey(candidate);
+    if (key == '|') return;
+    _sessionPlayedBySongKey[key] = candidate;
+  }
+
+  void _recordSessionDismissed(SmartShuffleCandidate candidate) {
+    final key = _songIdentityKey(candidate);
+    if (key == '|') return;
+    _sessionDismissedBySongKey[key] = candidate;
+  }
+
+  List<SmartShuffleCandidate> _mergeSessionRecentHistory(
+    List<PlayableMedia> recent,
+    SmartShuffleCandidate currentCandidate,
+  ) {
+    final merged = <String, SmartShuffleCandidate>{
+      for (final entry in _sessionPlayedBySongKey.entries)
+        entry.key: entry.value,
+      for (final entry in _sessionDismissedBySongKey.entries)
+        entry.key: entry.value,
+    };
+    for (final item in recent) {
+      final cand = _candidateFromMedia(item);
+      merged[_songIdentityKey(cand)] = cand;
+    }
+    merged.remove(_songIdentityKey(currentCandidate));
+    return merged.values.toList(growable: false);
+  }
+
+  PlayableMedia _playableFromCandidate(
+    SmartShuffleCandidate candidate, {
+    bool smartShuffle = true,
+  }) {
     _rememberCandidate(candidate);
     final resolvedSource =
         (candidate.cachedLocalPath != null &&
@@ -1101,8 +1154,8 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
           ? Duration(milliseconds: candidate.durationMs!)
           : null,
       genre: candidate.genre,
-      smartShuffle: true,
-      smartShuffleReason: candidate.reason,
+      smartShuffle: smartShuffle,
+      smartShuffleReason: smartShuffle ? candidate.reason : null,
     );
   }
 

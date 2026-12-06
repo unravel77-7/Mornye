@@ -700,8 +700,13 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     required TempTrackCacheInterface cache,
     required SmartShuffleConfig config,
   }) async {
-    final key = candidate.trackKey;
-    final inFlight = _inFlightResolutions[key];
+    final unifiedKey = SmartShuffleCandidate.normalizedSongKey(
+      title: candidate.title,
+      artist: candidate.artist,
+    );
+    final key = unifiedKey.isNotEmpty ? unifiedKey : candidate.trackKey;
+    final inFlight =
+        _inFlightResolutions[key] ?? _inFlightResolutions[candidate.trackKey];
     if (inFlight != null) return inFlight;
 
     final future = _resolvePlayableSourceInternal(
@@ -710,11 +715,17 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       config: config,
     );
     _inFlightResolutions[key] = future;
+    if (candidate.trackKey.isNotEmpty && candidate.trackKey != key) {
+      _inFlightResolutions[candidate.trackKey] = future;
+    }
     try {
       return await future;
     } finally {
       if (identical(_inFlightResolutions[key], future)) {
         _inFlightResolutions.remove(key);
+      }
+      if (identical(_inFlightResolutions[candidate.trackKey], future)) {
+        _inFlightResolutions.remove(candidate.trackKey);
       }
     }
   }
@@ -725,8 +736,13 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     required TempTrackCacheInterface cache,
     required SmartShuffleConfig config,
   }) async {
-    final key = candidate.trackKey;
-    final existing = _inFlightPrefetches[key];
+    final unifiedKey = SmartShuffleCandidate.normalizedSongKey(
+      title: candidate.title,
+      artist: candidate.artist,
+    );
+    final key = unifiedKey.isNotEmpty ? unifiedKey : candidate.trackKey;
+    final existing =
+        _inFlightPrefetches[key] ?? _inFlightPrefetches[candidate.trackKey];
     if (existing != null) return existing;
 
     final future = () async {
@@ -741,11 +757,17 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       }
     }();
     _inFlightPrefetches[key] = future;
+    if (candidate.trackKey.isNotEmpty && candidate.trackKey != key) {
+      _inFlightPrefetches[candidate.trackKey] = future;
+    }
     try {
       await future;
     } finally {
       if (identical(_inFlightPrefetches[key], future)) {
         _inFlightPrefetches.remove(key);
+      }
+      if (identical(_inFlightPrefetches[candidate.trackKey], future)) {
+        _inFlightPrefetches.remove(candidate.trackKey);
       }
     }
   }
@@ -770,32 +792,32 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       return candidate.source;
     }
 
-    // 1. Existing rolling temp cache hit.
-    final tempHit = await cache.getCachedPath(candidate.trackKey);
-    if (tempHit != null) {
-      if (await TempTrackCache.isValidPlayableAudioFile(File(tempHit))) {
+    // 1. Existing rolling temp cache hit (check unified normalized key & trackKey).
+    final unifiedKey = SmartShuffleCandidate.normalizedSongKey(
+      title: candidate.title,
+      artist: candidate.artist,
+    );
+    final cacheKeysToTry = <String>[
+      if (unifiedKey.isNotEmpty) unifiedKey,
+      if (candidate.trackKey.isNotEmpty && candidate.trackKey != unifiedKey)
+        candidate.trackKey,
+      if (candidate.id.isNotEmpty &&
+          candidate.id != candidate.trackKey &&
+          candidate.id != unifiedKey &&
+          (candidate.id.contains(':') || candidate.id.contains('|')))
+        candidate.id,
+    ];
+    for (final cacheKey in cacheKeysToTry) {
+      final hit = await cache.getCachedPath(cacheKey);
+      if (hit == null) continue;
+      if (await TempTrackCache.isValidPlayableAudioFile(File(hit))) {
         SmartShuffleDebugLog.instance.log(
           'Resolver',
-          'Temp-cache HIT for "${candidate.title}" -> ${p.basename(tempHit)}',
+          'Temp-cache HIT for "${candidate.title}" -> ${p.basename(hit)}',
         );
-        return tempHit;
+        return hit;
       }
-      await cache.remove(candidate.trackKey);
-    }
-    if (candidate.id.isNotEmpty &&
-        candidate.id != candidate.trackKey &&
-        (candidate.id.contains(':') || candidate.id.contains('|'))) {
-      final idHit = await cache.getCachedPath(candidate.id);
-      if (idHit != null) {
-        if (await TempTrackCache.isValidPlayableAudioFile(File(idHit))) {
-          SmartShuffleDebugLog.instance.log(
-            'Resolver',
-            'Temp-cache HIT (id) for "${candidate.title}" -> ${p.basename(idHit)}',
-          );
-          return idHit;
-        }
-        await cache.remove(candidate.id);
-      }
+      await cache.remove(cacheKey);
     }
 
     // 2. Check LibraryDatabase (local scanned + download history) first.
