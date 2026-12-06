@@ -243,6 +243,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         candidate,
         currentTrack: currentTrack,
         recentHistory: recentHistory,
+        discoveryLevel: config.discoveryLevel,
       );
       final sanity = _sessionSanityAdjustment(
         candidate,
@@ -617,39 +618,12 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       }
     }
 
-    const fillerWords = <String>[
-      'soundtrack',
-      'original score',
-      'motion picture',
-      ' ost',
-      'bgm',
-      'instrumental version',
-      'karaoke',
-      'interlude',
-      'skit',
-      'intro',
-      'outro',
-      'reprise',
-    ];
-    const seedAmbientOrScoreWords = <String>[
-      ...fillerWords,
-      'instrumental',
-      'ambient',
-      'theme',
-      'score',
-      'lullaby',
-      'suite',
-      'overture',
-    ];
-    final seedText =
-        '${currentTrack?.title ?? ''} ${currentTrack?.album ?? ''} ${currentTrack?.genre ?? ''}'
-            .toLowerCase();
-    final isSeedAmbientOrScore = seedAmbientOrScoreWords.any(seedText.contains);
+    final isSeedAmbientOrScore = _isSeedAmbientOrScore(currentTrack);
     final candText =
         '${candidate.title} ${candidate.album} ${candidate.genre ?? ''}'
             .toLowerCase();
     if (!isSeedAmbientOrScore) {
-      if (fillerWords.any(candText.contains)) {
+      if (_fillerWords.any(candText.contains)) {
         bias -= 0.26 * scale;
       }
       final candDuration = candidate.durationMs;
@@ -660,7 +634,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
           (seedDuration == null || seedDuration >= 140000)) {
         bias -= 0.24 * scale;
       }
-    } else if (seedAmbientOrScoreWords.any(candText.contains) ||
+    } else if (_seedAmbientOrScoreWords.any(candText.contains) ||
         (currentTrack != null &&
             _primaryArtistKey(candidate.artist) ==
                 _primaryArtistKey(currentTrack.artist))) {
@@ -668,6 +642,40 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       bias += 0.12 * scale;
     }
     return bias;
+  }
+
+  static const List<String> _fillerWords = <String>[
+    'soundtrack',
+    'original score',
+    'motion picture',
+    ' ost',
+    'bgm',
+    'instrumental version',
+    'karaoke',
+    'interlude',
+    'skit',
+    'intro',
+    'outro',
+    'reprise',
+  ];
+
+  static const List<String> _seedAmbientOrScoreWords = <String>[
+    ..._fillerWords,
+    'instrumental',
+    'ambient',
+    'theme',
+    'score',
+    'lullaby',
+    'suite',
+    'overture',
+  ];
+
+  static bool _isSeedAmbientOrScore(SmartShuffleCandidate? currentTrack) {
+    if (currentTrack == null) return false;
+    final seedText =
+        '${currentTrack.title} ${currentTrack.album} ${currentTrack.genre ?? ''}'
+            .toLowerCase();
+    return _seedAmbientOrScoreWords.any(seedText.contains);
   }
 
   static double _vibeSteeringAdjustment(
@@ -753,6 +761,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     SmartShuffleCandidate candidate, {
     required SmartShuffleCandidate? currentTrack,
     required List<SmartShuffleCandidate> recentHistory,
+    double discoveryLevel = 0.5,
   }) {
     if (currentTrack == null && recentHistory.isEmpty) return 0.35;
     var resonance = 0.0;
@@ -767,8 +776,16 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     }
     final candArtist = _primaryArtistKey(candidate.artist);
     final currArtist = _primaryArtistKey(currentTrack?.artist ?? '');
+    final isOstOrAmbient = _isSeedAmbientOrScore(currentTrack);
     if (candArtist.isNotEmpty && candArtist == currArtist) {
-      resonance += 0.30;
+      resonance += isOstOrAmbient ? 0.30 : 0.06;
+    }
+    final coSource = candidate.extra['coOccurrenceSource']?.toString();
+    if (coSource == 'playlist') {
+      resonance += 0.35;
+    } else if (coSource == 'album' &&
+        (isOstOrAmbient || discoveryLevel <= 0.35)) {
+      resonance += 0.35;
     }
     if (candidate.extra['aiSuggested'] == true) {
       resonance += 0.45;

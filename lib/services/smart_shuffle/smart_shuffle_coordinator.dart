@@ -619,7 +619,7 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     if (skipped && listenedMs < 25000) {
       // Keep the session anchored on the genuine seed track on quick skips.
       _preserveAnchorOnNextTrackChange = true;
-    } else if (completed || listenedMs >= 25000) {
+    } else if (!media.smartShuffle && (completed || listenedMs >= 25000)) {
       _preserveAnchorOnNextTrackChange = false;
       _anchoredSeedCandidate = _candidateFromMedia(media);
     }
@@ -850,6 +850,9 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     if (currentItem == null) return;
     final current = _mediaFromItem(currentItem);
     if (current == null || !current.kind.isSong) return;
+    if (next.isNotEmpty) {
+      _anchoredSeedCandidate = _candidateFromMedia(current);
+    }
     final ctx = handler.smartShuffleContextMedia();
     final pinnedUpcoming = [
       for (final m in ctx.upcoming)

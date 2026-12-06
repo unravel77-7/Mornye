@@ -772,10 +772,30 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
 
     // 1. Existing rolling temp cache hit.
     final tempHit = await cache.getCachedPath(candidate.trackKey);
-    if (tempHit != null) return tempHit;
-    if (candidate.id.isNotEmpty && candidate.id != candidate.trackKey) {
+    if (tempHit != null) {
+      if (await TempTrackCache.isValidPlayableAudioFile(File(tempHit))) {
+        SmartShuffleDebugLog.instance.log(
+          'Resolver',
+          'Temp-cache HIT for "${candidate.title}" -> ${p.basename(tempHit)}',
+        );
+        return tempHit;
+      }
+      await cache.remove(candidate.trackKey);
+    }
+    if (candidate.id.isNotEmpty &&
+        candidate.id != candidate.trackKey &&
+        (candidate.id.contains(':') || candidate.id.contains('|'))) {
       final idHit = await cache.getCachedPath(candidate.id);
-      if (idHit != null) return idHit;
+      if (idHit != null) {
+        if (await TempTrackCache.isValidPlayableAudioFile(File(idHit))) {
+          SmartShuffleDebugLog.instance.log(
+            'Resolver',
+            'Temp-cache HIT (id) for "${candidate.title}" -> ${p.basename(idHit)}',
+          );
+          return idHit;
+        }
+        await cache.remove(candidate.id);
+      }
     }
 
     // 2. Check LibraryDatabase (local scanned + download history) first.
@@ -786,6 +806,10 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       if (bestLocal != null) {
         final path = bestLocal.cachedLocalPath ?? bestLocal.source;
         if (path.isNotEmpty && await _fileExists(path)) {
+          SmartShuffleDebugLog.instance.log(
+            'Resolver',
+            'Library HIT for "${candidate.title}" -> ${p.basename(path)}',
+          );
           return path;
         }
       }
@@ -1121,7 +1145,7 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
         );
         SmartShuffleDebugLog.instance.log(
           'Resolver',
-          'Cached "${candidate.title}" via $downloadService/${attempt.quality}',
+          'Fresh download cached "${candidate.title}" via $downloadService/${attempt.quality} -> ${p.basename(cachedPath)}',
         );
         return cachedPath;
       } catch (error) {
@@ -1392,35 +1416,37 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
 
     for (final item in candidates) {
       var score = 0;
+      final itemTitle = _normalizeText(item.title);
+      final itemTitleCore = _stripBracketSuffix(itemTitle);
+      final itemPrimaryArtist = _normalizePrimaryArtist(item.artist);
+
+      final titleExact = targetTitle.isNotEmpty && itemTitle == targetTitle;
+      final titleCoreExact =
+          targetTitleCore.isNotEmpty && itemTitleCore == targetTitleCore;
+
+      final itemArtists = splitArtistTagValues(item.artist)
+          .map(_normalizeText)
+          .where((a) => a.isNotEmpty)
+          .toSet();
+      final targetArtists = splitArtistTagValues(target.artist)
+          .map(_normalizeText)
+          .where((a) => a.isNotEmpty)
+          .toSet();
+      final exactCreditOverlap = targetArtists.any(itemArtists.contains);
+      final artistMatches =
+          targetArtist.isEmpty ||
+          exactCreditOverlap ||
+          itemPrimaryArtist == targetArtist ||
+          (targetArtist.length >= 4 && itemPrimaryArtist.contains(targetArtist));
+
       final itemIsrc = item.isrc?.trim().toUpperCase() ?? '';
       if (targetIsrc.isNotEmpty &&
           itemIsrc.isNotEmpty &&
-          targetIsrc == itemIsrc) {
+          targetIsrc == itemIsrc &&
+          (titleExact || titleCoreExact || artistMatches)) {
         score = 1000;
       } else {
-        final itemTitle = _normalizeText(item.title);
-        final itemTitleCore = _stripBracketSuffix(itemTitle);
-        final itemPrimaryArtist = _normalizePrimaryArtist(item.artist);
-
-        final titleExact = targetTitle.isNotEmpty && itemTitle == targetTitle;
-        final titleCoreExact =
-            targetTitleCore.isNotEmpty && itemTitleCore == targetTitleCore;
         if (!titleExact && !titleCoreExact) continue;
-
-        final itemArtists = splitArtistTagValues(item.artist)
-            .map(_normalizeText)
-            .where((a) => a.isNotEmpty)
-            .toSet();
-        final targetArtists = splitArtistTagValues(target.artist)
-            .map(_normalizeText)
-            .where((a) => a.isNotEmpty)
-            .toSet();
-        final exactCreditOverlap = targetArtists.any(itemArtists.contains);
-        final artistMatches =
-            targetArtist.isEmpty ||
-            exactCreditOverlap ||
-            itemPrimaryArtist == targetArtist ||
-            (targetArtist.length >= 4 && itemPrimaryArtist.contains(targetArtist));
         if (!artistMatches) continue;
 
         score = titleExact ? 100 : 80;

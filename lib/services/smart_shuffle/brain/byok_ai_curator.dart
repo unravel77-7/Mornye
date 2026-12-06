@@ -291,6 +291,12 @@ class ByokAiCurator {
         'Anchor on the specific track and album cultural, emotional, and '
         'soundtrack/anime/game aesthetic rather than defaulting to a featured '
         'vocalist\'s unrelated solo discography. '
+        'Strictly preserve sonic instrumentation, vocal/instrumental texture, '
+        'and energy/intensity (never jump from quiet solo piano or ambient '
+        'into loud orchestral battle choirs, heavy rock, or aggressive beats). '
+        'Strongly prefer live co-occurring tracks in webContext '
+        '(playlistCoOccurrence, albumCoOccurrence, extensionRelated) and '
+        'fitting candidates over guessing unrelated older tracks from memory. '
         'Prefer widely loved, high-replay tracks matching webContext over '
         'obscure filler, and avoid slowed/sped-up/instrumental variants of '
         'already-queued songs unless the seed track itself is a variant. '
@@ -349,10 +355,16 @@ class ByokAiCurator {
         systemPrompt: systemPrompt,
         userPrompt: jsonEncode(payload),
         timeout: Duration(milliseconds: config.aiTimeoutMs.clamp(2000, 45000)),
-        maxOutputTokens: 1400,
+        maxOutputTokens: 2048,
       );
       final parsed = _extractJsonObject(rawText);
-      if (parsed == null) return fallback;
+      if (parsed == null) {
+        SmartShuffleDebugLog.instance.log(
+          'AI',
+          'JSON parse failed for ${config.aiProvider.name}/$model (len=${rawText.length})',
+        );
+        return fallback;
+      }
 
       final boosts = <int, ({double boost, String? reason})>{};
       final rawRanked = parsed['ranked'];
@@ -432,9 +444,9 @@ class ByokAiCurator {
               genre: (genre != null && genre.isNotEmpty) ? genre : null,
               source: '',
               origin: CandidateOrigin.extension,
-              score: (0.88 + discoveryBonus - discoveryRank * 0.025).clamp(
-                0.45,
-                0.96,
+              score: (0.96 + discoveryBonus - discoveryRank * 0.015).clamp(
+                0.60,
+                0.98,
               ),
               reason: (reason != null && reason.isNotEmpty)
                   ? reason
@@ -451,6 +463,11 @@ class ByokAiCurator {
         SmartShuffleDebugLog.instance.log(
           'AI',
           'Generated $discoveryRank vibe discovery pick(s) (${config.discoveryLabel})',
+        );
+      } else {
+        SmartShuffleDebugLog.instance.log(
+          'AI',
+          'AI JSON missing discoveries list for ${config.aiProvider.name}/$model',
         );
       }
 
@@ -822,6 +839,12 @@ class ByokAiCurator {
     };
 
     var useJsonFormat = provider == AiProviderType.groq;
+    var useLowReasoning =
+        provider == AiProviderType.groq && model.startsWith('openai/gpt-oss');
+    final effectiveMaxTokens =
+        (provider == AiProviderType.groq && model.startsWith('openai/gpt-oss'))
+        ? (maxOutputTokens < 2048 ? 2048 : maxOutputTokens)
+        : maxOutputTokens;
     for (var attempt = 0; attempt < 2; attempt++) {
       final body = <String, Object?>{
         'model': model,
@@ -830,8 +853,10 @@ class ByokAiCurator {
           <String, String>{'role': 'user', 'content': userPrompt},
         ],
         'temperature': 0.3,
-        'max_tokens': maxOutputTokens,
-        if (useJsonFormat) 'response_format': <String, String>{'type': 'json_object'},
+        'max_tokens': effectiveMaxTokens,
+        if (useLowReasoning) 'reasoning_effort': 'low',
+        if (useJsonFormat)
+          'response_format': <String, String>{'type': 'json_object'},
       };
 
       final response = await _client
@@ -843,10 +868,12 @@ class ByokAiCurator {
         return _extractOpenAiText(text);
       }
 
+      final lowerError = text.toLowerCase();
       if (response.statusCode == 400 &&
-          useJsonFormat &&
-          text.toLowerCase().contains('response_format')) {
-        useJsonFormat = false;
+          ((useJsonFormat && lowerError.contains('response_format')) ||
+              (useLowReasoning && lowerError.contains('reasoning_effort')))) {
+        if (lowerError.contains('response_format')) useJsonFormat = false;
+        if (lowerError.contains('reasoning_effort')) useLowReasoning = false;
         continue;
       }
       throw _httpErrorFor(response.statusCode, text);

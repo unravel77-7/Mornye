@@ -67,7 +67,20 @@ class SmartShuffleCandidate {
   final Map<String, dynamic> extra;
 
   /// Stable cache/dedup key derived from [source] when non-empty, else [id].
-  String get trackKey => source.isNotEmpty ? source : id;
+  String get trackKey {
+    if (source.startsWith('/') ||
+        source.contains('://') ||
+        source.startsWith('content:') ||
+        source.startsWith('file:')) {
+      return source;
+    }
+    final normTitle = title.trim().toLowerCase();
+    final normArtist = artist.trim().toLowerCase();
+    if (id.isNotEmpty) {
+      return '${id.trim()}|$normTitle|$normArtist';
+    }
+    return '$normTitle|$normArtist';
+  }
 
   SmartShuffleCandidate copyWith({
     String? id,

@@ -109,8 +109,14 @@ class SmartShuffleResolvingKeysNotifier extends Notifier<Set<String>> {
 /// Converts a searched or recommended [Track] to a [SmartShuffleCandidate].
 SmartShuffleCandidate candidateFromTrack(Track track) {
   final primaryArtist = track.artistName.trim();
+  final rawSource = track.source?.trim() ?? '';
+  final canonicalId = track.id.isNotEmpty
+      ? ((rawSource.isNotEmpty && !track.id.contains(':'))
+            ? '$rawSource:${track.id}'
+            : track.id)
+      : '${track.name}|$primaryArtist';
   return SmartShuffleCandidate(
-    id: track.id.isNotEmpty ? track.id : '${track.name}|$primaryArtist',
+    id: canonicalId,
     title: track.name.trim(),
     artist: primaryArtist,
     album: track.albumName.trim(),
@@ -118,9 +124,9 @@ SmartShuffleCandidate candidateFromTrack(Track track) {
     isrc: track.isrc,
     durationMs: track.duration > 0 ? track.duration * 1000 : null,
     coverUrl: track.coverUrl,
-    source: track.source ?? '',
+    source: '',
     origin: CandidateOrigin.extension,
-    extensionId: track.source,
+    extensionId: rawSource.isNotEmpty ? rawSource : null,
     providerTrackId: track.id,
   );
 }
