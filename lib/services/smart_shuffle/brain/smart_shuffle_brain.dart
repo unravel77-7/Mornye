@@ -624,17 +624,34 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       'instrumental version',
       'karaoke',
     ];
+    const seedAmbientOrScoreWords = <String>[
+      ...fillerWords,
+      'instrumental',
+      'ambient',
+      'theme',
+      'score',
+      'lullaby',
+      'interlude',
+      'suite',
+      'overture',
+    ];
     final seedText =
         '${currentTrack?.title ?? ''} ${currentTrack?.album ?? ''} ${currentTrack?.genre ?? ''}'
             .toLowerCase();
-    final isSeedScore = fillerWords.any(seedText.contains);
-    if (!isSeedScore) {
-      final candText =
-          '${candidate.title} ${candidate.album} ${candidate.genre ?? ''}'
-              .toLowerCase();
+    final isSeedAmbientOrScore = seedAmbientOrScoreWords.any(seedText.contains);
+    final candText =
+        '${candidate.title} ${candidate.album} ${candidate.genre ?? ''}'
+            .toLowerCase();
+    if (!isSeedAmbientOrScore) {
       if (fillerWords.any(candText.contains)) {
         bias -= 0.22 * scale;
       }
+    } else if (seedAmbientOrScoreWords.any(candText.contains) ||
+        (currentTrack != null &&
+            _primaryArtistKey(candidate.artist) ==
+                _primaryArtistKey(currentTrack.artist))) {
+      // OST / ambient / score seeds welcome consecutive composer & score picks.
+      bias += 0.12 * scale;
     }
     return bias;
   }
@@ -731,19 +748,19 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       if (candGenre == currGenre ||
           candGenre.contains(currGenre) ||
           currGenre.contains(candGenre)) {
-        resonance += 0.55;
+        resonance += 0.45;
       }
     }
     final candArtist = _primaryArtistKey(candidate.artist);
     final currArtist = _primaryArtistKey(currentTrack?.artist ?? '');
     if (candArtist.isNotEmpty && candArtist == currArtist) {
-      resonance += 0.25;
+      resonance += 0.30;
     }
     if (candidate.extra['aiSuggested'] == true) {
       resonance += 0.45;
     }
     if (candidate.extra.containsKey('graphSources')) {
-      resonance += 0.30;
+      resonance += 0.40;
     }
     return resonance.clamp(0.0, 1.0);
   }
@@ -832,11 +849,31 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     final corePool = <SmartShuffleCandidate>[];
     final freshPool = <SmartShuffleCandidate>[];
     final driftPool = <SmartShuffleCandidate>[];
+    final seedIsVariant =
+        currentTrack != null && _isVariantTitle(currentTrack.title);
     final seenSongs = <String>{};
+    final seenBaseKeys = <String>{
+      if (!seedIsVariant) ...[
+        if (currentTrack != null)
+          _baseSongKey(currentTrack.artist, currentTrack.title),
+        for (final h in recentHistory) _baseSongKey(h.artist, h.title),
+        for (final u in upcomingQueue) _baseSongKey(u.artist, u.title),
+      ],
+    }..remove('|');
 
     for (final item in ranked) {
       final songKey = _songKey(item.artist, item.title);
       if (!seenSongs.add(songKey)) continue;
+      if (!seedIsVariant && _isVariantTitle(item.title)) {
+        final baseKey = _baseSongKey(item.artist, item.title);
+        if (baseKey != '|' && seenBaseKeys.contains(baseKey)) {
+          continue;
+        }
+      }
+      if (!seedIsVariant) {
+        final baseKey = _baseSongKey(item.artist, item.title);
+        if (baseKey != '|') seenBaseKeys.add(baseKey);
+      }
       final aiLane = item.extra['aiLane']?.toString();
       final artistKey = _primaryArtistKey(item.artist);
       final genreKey = normalizeLookupText(item.genre);
@@ -872,63 +909,42 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     final targetFresh = (count * freshShare).round();
     final targetDrift = math.max(0, count - targetCore - targetFresh);
 
-    // Seed artist cooldown with current track, recent 2, and upcoming 2.
-    final cooldownWindow = <String>[
-      if (currentTrack != null) _primaryArtistKey(currentTrack.artist),
-      for (final item in recentHistory.reversed.take(2))
-        _primaryArtistKey(item.artist),
-      for (final item in upcomingQueue.take(2))
-        _primaryArtistKey(item.artist),
-    ].where((a) => a.isNotEmpty).toList();
-
     final picked = <SmartShuffleCandidate>[];
     var pickedCore = 0;
     var pickedFresh = 0;
     var pickedDrift = 0;
-    var cooldownSkips = 0;
 
-    SmartShuffleCandidate? takeFrom(List<SmartShuffleCandidate> pool) {
-      for (var i = 0; i < pool.length; i++) {
-        final cand = pool[i];
-        final artistKey = _primaryArtistKey(cand.artist);
-        if (artistKey.isNotEmpty && cooldownWindow.contains(artistKey)) {
-          cooldownSkips++;
-          continue;
-        }
-        pool.removeAt(i);
-        if (artistKey.isNotEmpty) {
-          cooldownWindow.add(artistKey);
-          if (cooldownWindow.length > 4) cooldownWindow.removeAt(0);
-        }
-        return cand;
-      }
-      return null;
+    // Allow strongly co-occurring same-artist hits or composer continuity to
+    // flow back-to-back naturally instead of hard-blocking artists by cooldown.
+    SmartShuffleCandidate? takeNext(List<SmartShuffleCandidate> pool) {
+      if (pool.isEmpty) return null;
+      return pool.removeAt(0);
     }
 
     while (picked.length < count) {
       SmartShuffleCandidate? next;
       if (pickedCore < targetCore) {
-        next = takeFrom(corePool);
+        next = takeNext(corePool);
         if (next != null) pickedCore++;
       }
       if (next == null && pickedFresh < targetFresh) {
-        next = takeFrom(freshPool);
+        next = takeNext(freshPool);
         if (next != null) pickedFresh++;
       }
       if (next == null && pickedDrift < targetDrift) {
-        next = takeFrom(driftPool);
+        next = takeNext(driftPool);
         if (next != null) pickedDrift++;
       }
       if (next == null) {
-        next = takeFrom(corePool);
+        next = takeNext(corePool);
         if (next != null) {
           pickedCore++;
         } else {
-          next = takeFrom(freshPool);
+          next = takeNext(freshPool);
           if (next != null) {
             pickedFresh++;
           } else {
-            next = takeFrom(driftPool);
+            next = takeNext(driftPool);
             if (next != null) pickedDrift++;
           }
         }
@@ -937,22 +953,28 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       picked.add(next);
     }
 
-    // Relax cooldown only if still under count.
-    if (picked.length < count) {
-      for (final pool in [corePool, freshPool, driftPool]) {
-        while (picked.length < count && pool.isNotEmpty) {
-          picked.add(pool.removeAt(0));
-        }
-      }
-    }
-
     return (
       tracks: picked,
       core: pickedCore,
       fresh: pickedFresh,
       drift: pickedDrift,
-      cooldownSkips: cooldownSkips,
+      cooldownSkips: 0,
     );
+  }
+
+  static final RegExp _variantTagPattern = RegExp(
+    r'\b(slowed|sped up|speed up|reverb|nightcore|instrumental|karaoke|remix|edit|live|acoustic)\b',
+    caseSensitive: false,
+  );
+
+  static bool _isVariantTitle(String title) => _variantTagPattern.hasMatch(title);
+
+  static String _baseSongKey(String artist, String title) {
+    final cleanedTitle = title
+        .replaceAll(RegExp(r'\s*[\(\[].*?[\)\]]'), ' ')
+        .replaceAll(RegExp(r'\s*-\s*[^-]*$'), ' ')
+        .replaceAll(_variantTagPattern, ' ');
+    return _songKey(artist, cleanedTitle);
   }
 
   static ({String artist, String title, String? isrc}) _pickGraphSeed(
