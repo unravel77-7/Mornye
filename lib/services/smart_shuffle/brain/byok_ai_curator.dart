@@ -288,6 +288,9 @@ class ByokAiCurator {
         'emotional aura fits, allowing natural consecutive same-artist hits or '
         'same-composer OST continuity when authentic, and honoring OST/ambient '
         'atmosphere if the seed is OST/score). '
+        'Anchor on the specific track and album cultural, emotional, and '
+        'soundtrack/anime/game aesthetic rather than defaulting to a featured '
+        'vocalist\'s unrelated solo discography. '
         'Prefer widely loved, high-replay tracks matching webContext over '
         'obscure filler, and avoid slowed/sped-up/instrumental variants of '
         'already-queued songs unless the seed track itself is a variant. '
@@ -309,6 +312,8 @@ class ByokAiCurator {
         'currentTrack': <String, Object?>{
           'title': currentTrack.title,
           'artist': currentTrack.artist,
+          if (currentTrack.album.trim().isNotEmpty)
+            'album': currentTrack.album.trim(),
           if (currentTrack.genre != null) 'genre': currentTrack.genre,
         },
       if (webContext.isNotEmpty) 'webContext': webContext,
@@ -776,9 +781,9 @@ class ByokAiCurator {
   static String _effectiveModel(SmartShuffleConfig config) {
     var trimmed = config.aiModel.trim();
     if (config.aiProvider == AiProviderType.groq) {
-      if (trimmed == 'qwen3.8-27b') {
-        trimmed = 'qwen/qwen3.8-27b';
-      } else if (trimmed == 'llama-3.1-8b-instant') {
+      if (trimmed == 'qwen3.8-27b' ||
+          trimmed == 'qwen/qwen3.8-27b' ||
+          trimmed == 'llama-3.1-8b-instant') {
         trimmed = 'openai/gpt-oss-120b';
       }
     }
@@ -957,10 +962,16 @@ class ByokAiCurator {
   }
 
   static Map<String, dynamic>? _extractJsonObject(String raw) {
-    var trimmed = raw.trim();
+    var trimmed = raw
+        .replaceAll(
+          RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false),
+          '',
+        )
+        .replaceAll(RegExp(r'<think>[\s\S]*$', caseSensitive: false), '')
+        .trim();
     if (trimmed.isEmpty) return null;
     final fenceMatch = RegExp(
-      r'^```[a-zA-Z0-9_-]*\s*\n?([\s\S]*?)\n?```\s*$',
+      r'```[a-zA-Z0-9_-]*\s*\n?([\s\S]*?)\n?```',
     ).firstMatch(trimmed);
     if (fenceMatch != null) {
       trimmed = (fenceMatch.group(1) ?? '').trim();

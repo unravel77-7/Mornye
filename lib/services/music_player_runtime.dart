@@ -84,6 +84,8 @@ abstract interface class SmartShuffleRuntimeBridge {
     List<PlayableMedia> upcoming,
   );
 
+  void onManualQueueReset();
+
   void onPlaybackPosition({
     required PlayableMedia current,
     required Duration position,

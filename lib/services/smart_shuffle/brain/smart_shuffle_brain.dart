@@ -606,12 +606,14 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
 
     final rank = (candidate.extra['deezerRank'] as num?)?.toInt();
     if (rank != null && rank > 0) {
-      if (rank >= 500000) {
-        bias += 0.14 * scale;
-      } else if (rank >= 200000) {
+      if (rank >= 700000) {
+        bias += 0.24 * scale;
+      } else if (rank >= 400000) {
+        bias += 0.16 * scale;
+      } else if (rank >= 150000) {
         bias += 0.08 * scale;
       } else if (rank < 80000) {
-        bias -= 0.12 * scale;
+        bias -= 0.16 * scale;
       }
     }
 
@@ -623,6 +625,11 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       'bgm',
       'instrumental version',
       'karaoke',
+      'interlude',
+      'skit',
+      'intro',
+      'outro',
+      'reprise',
     ];
     const seedAmbientOrScoreWords = <String>[
       ...fillerWords,
@@ -631,7 +638,6 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       'theme',
       'score',
       'lullaby',
-      'interlude',
       'suite',
       'overture',
     ];
@@ -644,7 +650,15 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
             .toLowerCase();
     if (!isSeedAmbientOrScore) {
       if (fillerWords.any(candText.contains)) {
-        bias -= 0.22 * scale;
+        bias -= 0.26 * scale;
+      }
+      final candDuration = candidate.durationMs;
+      final seedDuration = currentTrack?.durationMs;
+      if (candDuration != null &&
+          candDuration > 0 &&
+          candDuration < 110000 &&
+          (seedDuration == null || seedDuration >= 140000)) {
+        bias -= 0.24 * scale;
       }
     } else if (seedAmbientOrScoreWords.any(candText.contains) ||
         (currentTrack != null &&

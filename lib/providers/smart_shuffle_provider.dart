@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:audio_service/audio_service.dart' show MediaItem;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/controllers/extension_auth_launcher.dart';
 import 'package:mornye/controllers/local_playback.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/download_history_provider.dart';
@@ -13,6 +14,7 @@ import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/services/folder_path_template.dart';
 import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/smart_shuffle/cache/mornye_track_resolver.dart';
 import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
 import 'package:mornye/services/smart_shuffle/smart_shuffle_coordinator.dart';
 import 'package:mornye/services/smart_shuffle/smart_shuffle_debug_log.dart';
@@ -143,11 +145,41 @@ Future<bool> playTrackNowViaTempCache(
     return false;
   }
   if (media == null) {
+    final verificationExt = MornyeTrackResolver.instance
+        .consumeLastVerificationRequiredExtension();
     if (context.mounted) {
-      showAppSnackBar(
-        context,
-        content: Text('Could not stream "${track.name}" right now'),
-      );
+      if (verificationExt != null && verificationExt.isNotEmpty) {
+        final browserMode = ref
+            .read(settingsProvider)
+            .extensionVerificationBrowserMode;
+        showAppSnackBar(
+          context,
+          content: Text(
+            'Verification required for $verificationExt to stream "${track.name}"',
+          ),
+          action: SnackBarAction(
+            label: 'Verify',
+            onPressed: () {
+              unawaited(() async {
+                final verified = await openVerificationAndAwaitGrant(
+                  verificationExt,
+                  browserMode: browserMode,
+                );
+                if (verified) {
+                  MornyeTrackResolver.instance.clearVerificationCooldown(
+                    verificationExt,
+                  );
+                }
+              }());
+            },
+          ),
+        );
+      } else {
+        showAppSnackBar(
+          context,
+          content: Text('Could not stream "${track.name}" right now'),
+        );
+      }
     }
     return false;
   }
@@ -158,6 +190,8 @@ Future<bool> playTrackNowViaTempCache(
 String _mimeTypeForExtension(String extNoDot) => switch (extNoDot) {
   'flac' => 'audio/flac',
   'opus' || 'ogg' => 'audio/ogg',
+  'webm' => 'audio/webm',
+  'mka' || 'mkv' => 'audio/x-matroska',
   'm4a' || 'mp4' || 'alac' => 'audio/mp4',
   'wav' => 'audio/wav',
   'aiff' || 'aif' => 'audio/aiff',

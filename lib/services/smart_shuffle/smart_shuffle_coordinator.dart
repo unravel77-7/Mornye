@@ -249,6 +249,17 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     }
   }
 
+  @override
+  void onManualQueueReset() {
+    _activeTrackGeneration++;
+    _prefetchTurnFuture = null;
+    _anchoredSeedCandidate = null;
+    _preserveAnchorOnNextTrackChange = false;
+    _lastPrefetchedTrackKey = null;
+    _lastTopUpAttemptAt = null;
+    _noMatchBackoffUntil = null;
+  }
+
   void _syncHandlerMode(SmartShuffleMode mode) {
     final handler = _runtime.handler;
     if (handler == null || handler.isDisposed) return;
@@ -378,7 +389,9 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
           upcoming: upcoming,
           onEnqueue: onEnqueue,
         ).whenComplete(() {
-          _prefetchTurnFuture = null;
+          if (_activeTrackGeneration == trackGen) {
+            _prefetchTurnFuture = null;
+          }
         });
   }
 

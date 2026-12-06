@@ -7,6 +7,8 @@ import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoColors, CupertinoIcons, CupertinoTextField;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/controllers/extension_auth_launcher.dart';
+import 'package:mornye/services/smart_shuffle/cache/mornye_track_resolver.dart';
 import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
 import 'package:mornye/services/smart_shuffle/smart_shuffle_debug_log.dart';
 import 'package:mornye/theme/app_tokens.dart';
@@ -37,7 +39,6 @@ const List<String> smartShuffleGeminiModels = <String>[
 const List<String> smartShuffleGroqModels = <String>[
   'openai/gpt-oss-120b',
   'openai/gpt-oss-20b',
-  'qwen/qwen3.8-27b',
 ];
 
 const int _minCacheMb = 200;
@@ -385,6 +386,11 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
                 config.copyWith(preferredProvider: next),
               ),
             ),
+            if (MornyeTrackResolver
+                .instance
+                .verificationBlockedExtensions
+                .isNotEmpty)
+              _buildVerificationPromptRow(context, config),
             SettingsChoiceItem<String>(
               icon: Icons.wifi,
               title: 'Wi-Fi Audio Quality',
@@ -574,6 +580,65 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVerificationPromptRow(
+    BuildContext context,
+    SmartShuffleConfig config,
+  ) {
+    final blocked = MornyeTrackResolver.instance.verificationBlockedExtensions;
+    final targetExt = blocked.contains(config.preferredProvider)
+        ? config.preferredProvider
+        : blocked.first;
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      child: Row(
+        children: [
+          AppIcon(
+            Icons.verified_user_outlined,
+            size: 20,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Signed-session verification needed',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  'Skipped in Smart Shuffle until verified: ${blocked.join(', ')}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          ExpressiveButton(
+            onPressed: () async {
+              final ok = await openVerificationAndAwaitGrant(
+                targetExt,
+                browserMode: 'in_app_first',
+              );
+              if (ok) {
+                MornyeTrackResolver.instance.clearVerificationCooldown(
+                  targetExt,
+                );
+                if (mounted) setState(() {});
+              }
+            },
+            child: const Text('Verify'),
           ),
         ],
       ),

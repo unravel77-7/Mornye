@@ -526,9 +526,9 @@ class SmartShuffleConfig {
     );
     var aiModel = json['aiModel']?.toString() ?? '';
     if (aiProvider == AiProviderType.groq) {
-      if (aiModel == 'qwen3.8-27b') {
-        aiModel = 'qwen/qwen3.8-27b';
-      } else if (aiModel == 'llama-3.1-8b-instant') {
+      if (aiModel == 'qwen3.8-27b' ||
+          aiModel == 'qwen/qwen3.8-27b' ||
+          aiModel == 'llama-3.1-8b-instant') {
         aiModel = 'openai/gpt-oss-120b';
       }
     }

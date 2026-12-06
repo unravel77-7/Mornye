@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:mornye/controllers/extension_auth_launcher.dart';
 import 'package:mornye/models/download_result.dart';
 import 'package:mornye/models/extension.dart';
 import 'package:mornye/models/ffmpeg_models.dart';
@@ -200,7 +201,42 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       <String, Future<String?>>{};
   final Map<String, Future<void>> _inFlightPrefetches =
       <String, Future<void>>{};
+  final Map<String, DateTime> _verificationBlockedUntil = <String, DateTime>{};
+  final Map<String, ({int durationMs, DateTime succeededAt})>
+  _fastProviderStats = <String, ({int durationMs, DateTime succeededAt})>{};
+  String? _lastVerificationRequiredExtension;
   int _attemptSerial = 0;
+
+  static const Duration _verificationCooldown = Duration(minutes: 15);
+  static const Duration _fastProviderTtl = Duration(minutes: 30);
+
+  /// Extension IDs currently in temporary signed-session verification cooldown.
+  List<String> get verificationBlockedExtensions {
+    final now = DateTime.now();
+    return [
+      for (final entry in _verificationBlockedUntil.entries)
+        if (now.isBefore(entry.value)) entry.key,
+    ];
+  }
+
+  /// Returns and clears the most recent extension ID that failed with
+  /// `verification_required`, if any.
+  String? consumeLastVerificationRequiredExtension() {
+    final extId = _lastVerificationRequiredExtension;
+    _lastVerificationRequiredExtension = null;
+    return extId;
+  }
+
+  /// Clears any temporary verification cooldown for [extensionId] after
+  /// the user completes signed-session verification.
+  void clearVerificationCooldown(String extensionId) {
+    final normalized = extensionId.trim();
+    if (normalized.isEmpty) return;
+    _verificationBlockedUntil.remove(normalized);
+    if (_lastVerificationRequiredExtension == normalized) {
+      _lastVerificationRequiredExtension = null;
+    }
+  }
 
   static Future<List<LibrarySearchHit>> _defaultSearchLibrary({
     required String query,
@@ -893,11 +929,20 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     final preferredId = config.preferredProvider.trim();
     final resolvedExtId = resolved.extensionId?.trim() ?? '';
     final priorityOrder = await _loadProviderPriority();
+    final now = DateTime.now();
     final orderedExtensions = List<Extension>.of(downloadExtensions)
       ..sort((a, b) {
         int rank(Extension ext) {
+          final blockedUntil = _verificationBlockedUntil[ext.id];
+          final isBlocked = blockedUntil != null && now.isBefore(blockedUntil);
+          if (isBlocked) return 10000;
           if (preferredId.isNotEmpty && ext.id == preferredId) return -2000;
           if (resolvedExtId.isNotEmpty && ext.id == resolvedExtId) return -1000;
+          final fast = _fastProviderStats[ext.id];
+          if (fast != null &&
+              now.difference(fast.succeededAt) <= _fastProviderTtl) {
+            return -500 + (fast.durationMs ~/ 50).clamp(0, 400);
+          }
           final idx = priorityOrder.indexOf(ext.id);
           return idx >= 0 ? idx : 500;
         }
@@ -933,8 +978,19 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
             ? rawMatchedId
             : '');
 
+    final knownExtensionIds = orderedExtensions
+        .map((e) => e.id)
+        .toList(growable: false);
+    final blockedThisResolve = <String>{};
+    _lastVerificationRequiredExtension = null;
+
     for (final attempt in attemptPlan.take(orderedExtensions.length + 2)) {
       final downloadService = attempt.extension.id;
+      final blockedUntil = _verificationBlockedUntil[downloadService];
+      if (blockedThisResolve.contains(downloadService) ||
+          (blockedUntil != null && DateTime.now().isBefore(blockedUntil))) {
+        continue;
+      }
       final attemptId = ++_attemptSerial;
       final attemptDir = Directory(
         p.join(
@@ -979,22 +1035,24 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
           embedLyrics: false,
           embedReplayGain: false,
           durationMs: resolved.durationMs ?? 0,
-          source: sourceProvider,
+          source: sourceProvider == downloadService ? sourceProvider : '',
           genre: resolved.genre ?? '',
           itemId: itemId,
           storageMode: 'app',
           useExtensions: true,
-          useFallback: true,
+          useFallback: false,
         );
 
+        final attemptStartedAt = DateTime.now();
         final rawResult = await _downloadByStrategy(
           payload: payload,
           useExtensions: true,
-          useFallback: true,
+          useFallback: false,
         ).timeout(_downloadTimeout);
         final result = DownloadResult.fromMap(rawResult);
         final rawFilePath = result.filePath?.trim() ?? '';
         if (!result.success || rawFilePath.isEmpty) {
+          final errorType = rawResult['error_type']?.toString().trim() ?? '';
           final reason =
               (rawResult['error'] ??
                       rawResult['message'] ??
@@ -1002,12 +1060,29 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
                       'unknown error')
                   .toString()
                   .trim();
+          if (errorType == 'verification_required' ||
+              isExtensionVerificationRequired(reason)) {
+            final blockedExtId =
+                extensionIdFromVerificationError(reason, knownExtensionIds) ??
+                downloadService;
+            blockedThisResolve.add(blockedExtId);
+            _verificationBlockedUntil[blockedExtId] = DateTime.now().add(
+              _verificationCooldown,
+            );
+            _lastVerificationRequiredExtension = blockedExtId;
+          }
           SmartShuffleDebugLog.instance.log(
             'Resolver',
             'Failed $downloadService/${attempt.quality} for "${candidate.title}": $reason',
           );
           continue;
         }
+        _verificationBlockedUntil.remove(downloadService);
+        _lastVerificationRequiredExtension = null;
+        _fastProviderStats[downloadService] = (
+          durationMs: DateTime.now().difference(attemptStartedAt).inMilliseconds,
+          succeededAt: DateTime.now(),
+        );
 
         var stagedPath = rawFilePath.startsWith('EXISTS:')
             ? rawFilePath.substring('EXISTS:'.length).trim()

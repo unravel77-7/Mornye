@@ -916,6 +916,13 @@ class TempTrackCache implements TempTrackCacheInterface {
           header[3] == 0x53) {
         return true;
       }
+      // WebM / Matroska / EBML (0x1A 0x45 0xDF 0xA3)
+      if (header[0] == 0x1A &&
+          header[1] == 0x45 &&
+          header[2] == 0xDF &&
+          header[3] == 0xA3) {
+        return true;
+      }
       // WAV ("RIFF") or AIFF ("FORM")
       if ((header[0] == 0x52 &&
               header[1] == 0x49 &&

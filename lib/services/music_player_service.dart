@@ -2352,6 +2352,7 @@ class MusicPlayerHandler extends BaseAudioHandler
   }) async {
     if (items.isEmpty) return;
     _autoplay.reset();
+    _runtime.smartShuffle?.onManualQueueReset();
     _playRequestGeneration++;
     _queueGeneration++;
     _media
@@ -2493,11 +2494,8 @@ class MusicPlayerHandler extends BaseAudioHandler
         : const <PlayableMedia>[],
   );
 
-  /// Replaces unplayed upcoming Smart Shuffle tracks (e.g. after live Vibe
-  /// Steering) without disrupting the active track or user-queued tracks.
-  Future<void> replaceUpcomingSmartShuffle(List<PlayableMedia> items) async {
-    if (_disposed) return;
-    final start = _index >= 0 ? _index + 1 : 0;
+  int _removeSmartShuffleItems({int start = 0}) {
+    var removedBeforeStart = 0;
     for (var i = _media.length - 1; i >= start; i--) {
       if (_media[i].smartShuffle) {
         final removedSource = _media[i].source;
@@ -2506,8 +2504,18 @@ class MusicPlayerHandler extends BaseAudioHandler
         _originalQueueOrder?.removeWhere(
           (entry) => entry.extras?['source'] == removedSource,
         );
+        if (i < _index) removedBeforeStart++;
       }
     }
+    return removedBeforeStart;
+  }
+
+  /// Replaces unplayed upcoming Smart Shuffle tracks (e.g. after live Vibe
+  /// Steering) without disrupting the active track or user-queued tracks.
+  Future<void> replaceUpcomingSmartShuffle(List<PlayableMedia> items) async {
+    if (_disposed) return;
+    final start = _index >= 0 ? _index + 1 : 0;
+    _removeSmartShuffleItems(start: start);
     final existingSources = <String>{for (final item in _media) item.source};
     final added = [
       for (final item in items)
@@ -4030,7 +4038,22 @@ class MusicPlayerHandler extends BaseAudioHandler
   }
 
   @override
-  Future<void> skipToQueueItem(int index) => _playIndex(index, userSkip: true);
+  Future<void> skipToQueueItem(int index) async {
+    if (index >= 0 && index < _media.length && !_media[index].smartShuffle) {
+      _runtime.smartShuffle?.onManualQueueReset();
+      final target = _media[index];
+      if (_media.any((item) => item.smartShuffle)) {
+        _removeSmartShuffleItems();
+        _markSessionQueueChanged();
+        queue.add(List<MediaItem>.unmodifiable(_queueItems));
+        final adjusted = _media.indexOf(target);
+        if (adjusted >= 0) {
+          return _playIndex(adjusted, userSkip: true);
+        }
+      }
+    }
+    return _playIndex(index, userSkip: true);
+  }
 
   @override
   Future<List<MediaItem>> getChildren(
