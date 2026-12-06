@@ -135,6 +135,8 @@ abstract interface class MornyeTrackResolverBridge {
     required SmartShuffleCandidate candidate,
     required TempTrackCacheInterface cache,
     required SmartShuffleConfig config,
+    bool raceFastest = false,
+    bool Function()? isCancelled,
   });
 
   /// Pre-warms [candidate] into [cache] without blocking active playback.

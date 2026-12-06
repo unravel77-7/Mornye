@@ -174,6 +174,31 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
             () => resolver.getRelatedFromExtensions(seeds: seeds, limit: 24),
           ),
         );
+        if (seedIsMashupOrEdit) {
+          final comps = SmartShuffleCandidate.extractMashupOrEditComponents(
+            currentTrack.title,
+          );
+          if (comps.isNotEmpty) {
+            poolFutures.add(
+              _safeFetch(
+                () => resolver.searchExtensions(
+                  query: '${comps.first} slowed',
+                  limit: 8,
+                ),
+              ),
+            );
+            if (comps.length >= 2) {
+              poolFutures.add(
+                _safeFetch(
+                  () => resolver.searchExtensions(
+                    query: '${comps.join(' ')} mashup',
+                    limit: 8,
+                  ),
+                ),
+              );
+            }
+          }
+        }
         if (!seedIsMashupOrEdit && currentTrack.artist.trim().isNotEmpty) {
           poolFutures.add(
             _safeFetch(
@@ -368,6 +393,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         excludedTrackKeys: excludedTrackKeys,
         excludedSongKeys: excludedSongKeys,
         resolver: resolver,
+        allowRemoteGrounding: config.allowRemoteDiscovery,
       );
     }
 
@@ -550,12 +576,12 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     required Set<String> excludedTrackKeys,
     required Set<String> excludedSongKeys,
     required MornyeTrackResolverBridge? resolver,
+    bool allowRemoteGrounding = false,
   }) async {
-    final out = <SmartShuffleCandidate>[];
+    final preFiltered = <SmartShuffleCandidate>[];
     final seen = <String>{};
-    var localLookups = 0;
 
-    for (var item in candidates) {
+    for (final item in candidates) {
       if (item.title.trim().isEmpty || item.artist.trim().isEmpty) continue;
       if (item.trackKey.isNotEmpty && excludedTrackKeys.contains(item.trackKey)) {
         continue;
@@ -565,17 +591,156 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         continue;
       }
       if (_tasteProfiler.isBlacklisted(item)) continue;
+      preFiltered.add(item);
+    }
 
-      if (item.source.isEmpty &&
-          item.extra['aiSuggested'] == true &&
-          resolver != null &&
-          localLookups < 4) {
-        localLookups++;
-        item = await _matchLocalIfOwned(item, resolver);
+    if (resolver == null) return preFiltered;
+
+    // Ground AI discoveries concurrently against local library + fast catalog
+    // search so hallucinated/non-existent tracks are filtered out before
+    // stalling the downloader.
+    final unverifiedAiIndices = <int>[
+      for (var i = 0; i < preFiltered.length; i++)
+        if (preFiltered[i].source.isEmpty &&
+            preFiltered[i].extra['aiSuggested'] == true)
+          i,
+    ].take(8).toList(growable: false);
+
+    if (unverifiedAiIndices.isEmpty) return preFiltered;
+
+    final groundedMap = <int, SmartShuffleCandidate?>{};
+    await Future.wait(
+      unverifiedAiIndices.map((idx) async {
+        final item = preFiltered[idx];
+        final local = await _matchLocalIfOwned(item, resolver);
+        if (local.source.isNotEmpty) {
+          groundedMap[idx] = local;
+          return;
+        }
+        if (!allowRemoteGrounding) {
+          groundedMap[idx] = item;
+          return;
+        }
+        var hits = await _safeFetch(
+          () => resolver.searchExtensions(
+            query: '${item.title} ${item.artist}',
+            limit: 5,
+          ),
+        );
+        var matched = _pickGroundedCatalogHit(item, hits);
+        if (matched == null &&
+            normalizeLookupText(item.title).split(' ').length >= 2 &&
+            item.title.trim().length >= 12) {
+          hits = await _safeFetch(
+            () => resolver.searchExtensions(query: item.title, limit: 5),
+          );
+          matched = _pickGroundedCatalogHit(item, hits);
+        }
+        if (matched == null) {
+          groundedMap[idx] = null;
+          return;
+        }
+        groundedMap[idx] = matched.copyWith(
+          score: item.score,
+          reason: item.reason ?? matched.reason,
+          extra: <String, dynamic>{
+            ...item.extra,
+            ...matched.extra,
+            'aiVerified': true,
+          },
+        );
+      }),
+    );
+
+    final out = <SmartShuffleCandidate>[];
+    var groundedCount = 0;
+    var droppedCount = 0;
+    for (var i = 0; i < preFiltered.length; i++) {
+      if (groundedMap.containsKey(i)) {
+        final resolved = groundedMap[i];
+        if (resolved == null) {
+          droppedCount++;
+          continue;
+        }
+        groundedCount++;
+        if (resolved.trackKey.isNotEmpty &&
+            excludedTrackKeys.contains(resolved.trackKey)) {
+          continue;
+        }
+        out.add(resolved);
+      } else {
+        out.add(preFiltered[i]);
       }
-      out.add(item);
+    }
+    if (groundedCount > 0 || droppedCount > 0) {
+      SmartShuffleDebugLog.instance.log(
+        'AI',
+        'Catalog grounded $groundedCount/${groundedCount + droppedCount} AI pick(s) (dropped $droppedCount unverified)',
+      );
     }
     return out;
+  }
+
+  static SmartShuffleCandidate? _pickGroundedCatalogHit(
+    SmartShuffleCandidate target,
+    List<SmartShuffleCandidate> hits,
+  ) {
+    if (hits.isEmpty) return null;
+    final targetTitle = normalizeLookupText(
+      target.title.replaceAll(RegExp(r'\s*[\(\[].*?[\)\]]'), ' '),
+    );
+    final targetArtist = _primaryArtistKey(target.artist);
+    final distinctiveTitle =
+        targetTitle.split(' ').where((w) => w.isNotEmpty).length >= 2 &&
+        targetTitle.length >= 12;
+
+    SmartShuffleCandidate? titleFallback;
+    for (final hit in hits) {
+      final hitTitle = normalizeLookupText(
+        hit.title.replaceAll(RegExp(r'\s*[\(\[].*?[\)\]]'), ' '),
+      );
+      if (targetTitle.isEmpty || hitTitle != targetTitle) continue;
+      final hitArtist = _primaryArtistKey(hit.artist);
+      if (targetArtist.isEmpty ||
+          hitArtist == targetArtist ||
+          (targetArtist.length >= 4 && hitArtist.contains(targetArtist)) ||
+          (hitArtist.length >= 4 && targetArtist.contains(hitArtist)) ||
+          _withinOneCharTypo(hitArtist, targetArtist)) {
+        return hit;
+      }
+      if (distinctiveTitle && titleFallback == null) {
+        titleFallback = hit;
+      }
+    }
+    return titleFallback;
+  }
+
+  static bool _withinOneCharTypo(String a, String b) {
+    if (a.isEmpty || b.isEmpty) return false;
+    final minLen = math.min(a.length, b.length);
+    if (minLen < 4 || (a.length - b.length).abs() > 1) return false;
+    var i = 0;
+    var j = 0;
+    var edits = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] == b[j]) {
+        i++;
+        j++;
+      } else {
+        edits++;
+        if (edits > 1) return false;
+        if (a.length > b.length) {
+          i++;
+        } else if (b.length > a.length) {
+          j++;
+        } else {
+          i++;
+          j++;
+        }
+      }
+    }
+    if (i < a.length || j < b.length) edits++;
+    return edits <= 1;
   }
 
   Future<List<SmartPlaylist>> _resolveOwnedTracksInPlaylists(

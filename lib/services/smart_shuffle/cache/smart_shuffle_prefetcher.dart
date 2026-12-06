@@ -203,39 +203,61 @@ class SmartShufflePrefetcher {
       return const <SmartShuffleCandidate>[];
     }
 
-    final verified = <SmartShuffleCandidate>[];
+    final eligible = <SmartShuffleCandidate>[];
     final attemptedKeys = <String>{};
-
     for (final candidate in candidates) {
-      if (verified.length >= targetCount) break;
       final trackKey = candidate.trackKey;
       if (trackKey.trim().isEmpty || !attemptedKeys.add(trackKey)) continue;
-
       if (isOnFailureCooldown(trackKey) ||
           (candidate.id.isNotEmpty && isOnFailureCooldown(candidate.id))) {
         continue;
       }
+      eligible.add(candidate);
+    }
+    if (eligible.isEmpty) return const <SmartShuffleCandidate>[];
 
-      final playablePath = await _verifySingleCandidate(candidate, config);
-      if (playablePath == null) {
-        markFailed(trackKey);
-        if (candidate.id.isNotEmpty && candidate.id != trackKey) {
-          markFailed(candidate.id);
+    final verified = <SmartShuffleCandidate>[];
+    var cursor = 0;
+    final workerCount = eligible.length < 3 ? eligible.length : 3;
+    Future<void> onVerifiedChain = Future<void>.value();
+
+    Future<void> worker() async {
+      while (true) {
+        if (verified.length >= targetCount) return;
+        final idx = cursor++;
+        if (idx >= eligible.length) return;
+        final candidate = eligible[idx];
+        final trackKey = candidate.trackKey;
+
+        final playablePath = await _verifySingleCandidate(candidate, config);
+        if (playablePath == null) {
+          markFailed(trackKey);
+          if (candidate.id.isNotEmpty && candidate.id != trackKey) {
+            markFailed(candidate.id);
+          }
+          continue;
         }
-        continue;
-      }
+        if (verified.length >= targetCount) return;
 
-      final resolvedCandidate = candidate.copyWith(cachedLocalPath: playablePath);
-      verified.add(resolvedCandidate);
-      await _enqueuePinUpdate(() async {
-        _prefetchedKeys.add(resolvedCandidate.trackKey);
-        await _reconcilePinsLocked();
-      });
-      if (onVerified != null) {
-        await onVerified(resolvedCandidate);
+        final resolvedCandidate = candidate.copyWith(
+          cachedLocalPath: playablePath,
+        );
+        verified.add(resolvedCandidate);
+        onVerifiedChain = onVerifiedChain.then((_) async {
+          await _enqueuePinUpdate(() async {
+            _prefetchedKeys.add(resolvedCandidate.trackKey);
+            await _reconcilePinsLocked();
+          });
+          if (onVerified != null) {
+            await onVerified(resolvedCandidate);
+          }
+        });
+        await onVerifiedChain;
       }
     }
 
+    await Future.wait([for (var w = 0; w < workerCount; w++) worker()]);
+    await onVerifiedChain;
     return verified;
   }
 

@@ -97,6 +97,8 @@ typedef ReleaseDownloadDirFn = Future<void> Function(String token);
 
 typedef ClearDownloadProgressFn = Future<void> Function(String itemId);
 
+typedef CancelDownloadFn = Future<void> Function(String itemId);
+
 typedef DecryptStagedDownloadFn =
     Future<String?> Function({
       required String inputPath,
@@ -127,6 +129,7 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     AcquireDownloadDirFn? acquireDownloadDirectory,
     ReleaseDownloadDirFn? releaseDownloadDirectory,
     ClearDownloadProgressFn? clearItemProgress,
+    CancelDownloadFn? cancelDownload,
     DecryptStagedDownloadFn? decryptDownload,
     Future<Directory> Function()? temporaryDirectory,
   }) : _searchLibrary = searchLibrary ?? _defaultSearchLibrary,
@@ -158,13 +161,15 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
            releaseDownloadDirectory ?? PlatformBridge.releaseDownloadDirectory,
        _clearItemProgress =
            clearItemProgress ?? PlatformBridge.clearItemProgress,
+       _cancelDownload = cancelDownload ?? PlatformBridge.cancelDownload,
        _decryptDownload = decryptDownload ?? _defaultDecryptDownload,
        _temporaryDirectory = temporaryDirectory ?? getTemporaryDirectory;
 
   static final MornyeTrackResolver instance = MornyeTrackResolver();
 
   static const Duration _remoteTimeout = Duration(seconds: 12);
-  static const Duration _downloadTimeout = Duration(seconds: 90);
+  static const Duration _playNowAttemptTimeout = Duration(seconds: 12);
+  static const Duration _downloadTimeout = Duration(seconds: 45);
   static const Set<String> _directAudioExtensions = <String>{
     '.flac',
     '.mp3',
@@ -194,6 +199,7 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
   final AcquireDownloadDirFn _acquireDownloadDirectory;
   final ReleaseDownloadDirFn _releaseDownloadDirectory;
   final ClearDownloadProgressFn _clearItemProgress;
+  final CancelDownloadFn _cancelDownload;
   final DecryptStagedDownloadFn _decryptDownload;
   final Future<Directory> Function() _temporaryDirectory;
 
@@ -201,23 +207,18 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       <String, Future<String?>>{};
   final Map<String, Future<void>> _inFlightPrefetches =
       <String, Future<void>>{};
-  final Map<String, DateTime> _verificationBlockedUntil = <String, DateTime>{};
+  final Set<String> _verificationMutedExtensions = <String>{};
   final Map<String, ({int durationMs, DateTime succeededAt})>
   _fastProviderStats = <String, ({int durationMs, DateTime succeededAt})>{};
   String? _lastVerificationRequiredExtension;
   int _attemptSerial = 0;
 
-  static const Duration _verificationCooldown = Duration(minutes: 15);
-  static const Duration _fastProviderTtl = Duration(minutes: 30);
+  static const Duration _fastProviderTtl = Duration(minutes: 45);
 
-  /// Extension IDs currently in temporary signed-session verification cooldown.
-  List<String> get verificationBlockedExtensions {
-    final now = DateTime.now();
-    return [
-      for (final entry in _verificationBlockedUntil.entries)
-        if (now.isBefore(entry.value)) entry.key,
-    ];
-  }
+  /// Extension IDs muted for this session after returning
+  /// `verification_required`.
+  List<String> get verificationBlockedExtensions =>
+      List<String>.unmodifiable(_verificationMutedExtensions);
 
   /// Returns and clears the most recent extension ID that failed with
   /// `verification_required`, if any.
@@ -227,12 +228,12 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     return extId;
   }
 
-  /// Clears any temporary verification cooldown for [extensionId] after
-  /// the user completes signed-session verification.
+  /// Clears session verification muting for [extensionId] after the user
+  /// completes signed-session verification.
   void clearVerificationCooldown(String extensionId) {
     final normalized = extensionId.trim();
     if (normalized.isEmpty) return;
-    _verificationBlockedUntil.remove(normalized);
+    _verificationMutedExtensions.remove(normalized);
     if (_lastVerificationRequiredExtension == normalized) {
       _lastVerificationRequiredExtension = null;
     }
@@ -699,6 +700,8 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     required SmartShuffleCandidate candidate,
     required TempTrackCacheInterface cache,
     required SmartShuffleConfig config,
+    bool raceFastest = false,
+    bool Function()? isCancelled,
   }) async {
     final unifiedKey = SmartShuffleCandidate.normalizedSongKey(
       title: candidate.title,
@@ -713,6 +716,8 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       candidate: candidate,
       cache: cache,
       config: config,
+      raceFastest: raceFastest,
+      isCancelled: isCancelled,
     );
     _inFlightResolutions[key] = future;
     if (candidate.trackKey.isNotEmpty && candidate.trackKey != key) {
@@ -776,7 +781,10 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     required SmartShuffleCandidate candidate,
     required TempTrackCacheInterface cache,
     required SmartShuffleConfig config,
+    bool raceFastest = false,
+    bool Function()? isCancelled,
   }) async {
+    if (isCancelled?.call() == true) return null;
     // 0. Existing verified local file path on candidate.
     final cachedLocal = candidate.cachedLocalPath?.trim() ?? '';
     if (cachedLocal.isNotEmpty &&
@@ -899,6 +907,8 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       cache: cache,
       config: config,
       searchQuery: searchQuery,
+      raceFastest: raceFastest,
+      isCancelled: isCancelled,
     );
   }
 
@@ -935,7 +945,10 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     required TempTrackCacheInterface cache,
     required SmartShuffleConfig config,
     required String searchQuery,
+    bool raceFastest = false,
+    bool Function()? isCancelled,
   }) async {
+    if (isCancelled?.call() == true) return null;
     final enabledExtensions = await _loadEnabledExtensions();
     final downloadExtensions = enabledExtensions
         .where((ext) => ext.enabled && ext.hasDownloadProvider)
@@ -954,7 +967,19 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
 
     if (!hasKnownProviderTrack && searchQuery.isNotEmpty) {
       final extHits = await searchExtensions(query: searchQuery, limit: 12);
-      final matched = _bestMatch(candidate, extHits);
+      if (isCancelled?.call() == true) return null;
+      var matched = _bestMatch(candidate, extHits);
+      if (matched == null &&
+          candidate.title.trim().isNotEmpty &&
+          (candidate.extra['aiSuggested'] == true ||
+              SmartShuffleCandidate.isMashupOrEditTitle(candidate.title))) {
+        final titleHits = await searchExtensions(
+          query: candidate.title.trim(),
+          limit: 8,
+        );
+        if (isCancelled?.call() == true) return null;
+        matched = _bestMatch(candidate, titleHits);
+      }
       if (matched == null) {
         SmartShuffleDebugLog.instance.log(
           'Resolver',
@@ -979,16 +1004,14 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     final orderedExtensions = List<Extension>.of(downloadExtensions)
       ..sort((a, b) {
         int rank(Extension ext) {
-          final blockedUntil = _verificationBlockedUntil[ext.id];
-          final isBlocked = blockedUntil != null && now.isBefore(blockedUntil);
-          if (isBlocked) return 10000;
           if (preferredId.isNotEmpty && ext.id == preferredId) return -2000;
-          if (resolvedExtId.isNotEmpty && ext.id == resolvedExtId) return -1000;
+          if (_verificationMutedExtensions.contains(ext.id)) return 10000;
           final fast = _fastProviderStats[ext.id];
           if (fast != null &&
               now.difference(fast.succeededAt) <= _fastProviderTtl) {
-            return -500 + (fast.durationMs ~/ 50).clamp(0, 400);
+            return -800 + (fast.durationMs ~/ 40).clamp(0, 500);
           }
+          if (resolvedExtId.isNotEmpty && ext.id == resolvedExtId) return -300;
           final idx = priorityOrder.indexOf(ext.id);
           return idx >= 0 ? idx : 500;
         }
@@ -1002,6 +1025,14 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       desiredQuality: desiredQuality,
     );
     if (attemptPlan.isEmpty) return null;
+
+    final eligibleAttempts = [
+      for (final attempt in attemptPlan)
+        if (!_verificationMutedExtensions.contains(attempt.extension.id) ||
+            preferredId == attempt.extension.id)
+          attempt,
+    ];
+    if (eligibleAttempts.isEmpty) return null;
 
     final stagingRoot = await _resolveStagingDirectory(cache);
     final sourceProvider =
@@ -1023,19 +1054,25 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
                 !rawMatchedId.startsWith('deezer:')
             ? rawMatchedId
             : '');
-
     final knownExtensionIds = orderedExtensions
         .map((e) => e.id)
         .toList(growable: false);
     final blockedThisResolve = <String>{};
     _lastVerificationRequiredExtension = null;
 
-    for (final attempt in attemptPlan.take(orderedExtensions.length + 2)) {
+    Future<String?> runAttempt(
+      ({Extension extension, String quality}) attempt, {
+      required Duration timeout,
+      required bool Function() isSuperseded,
+      required void Function(String itemId) onStart,
+      required void Function(String itemId) onEnd,
+    }) async {
       final downloadService = attempt.extension.id;
-      final blockedUntil = _verificationBlockedUntil[downloadService];
-      if (blockedThisResolve.contains(downloadService) ||
-          (blockedUntil != null && DateTime.now().isBefore(blockedUntil))) {
-        continue;
+      if (isSuperseded() ||
+          blockedThisResolve.contains(downloadService) ||
+          (_verificationMutedExtensions.contains(downloadService) &&
+              preferredId != downloadService)) {
+        return null;
       }
       final attemptId = ++_attemptSerial;
       final attemptDir = Directory(
@@ -1047,10 +1084,12 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
       final itemId =
           'smart_shuffle_${DateTime.now().microsecondsSinceEpoch}_$attemptId';
       var dirScopeToken = '';
+      onStart(itemId);
 
       try {
         await attemptDir.create(recursive: true);
         dirScopeToken = await _acquireDownloadDirectory(attemptDir.path);
+        if (isSuperseded()) return null;
 
         final providerTrackId =
             (resolvedExtId == downloadService &&
@@ -1094,7 +1133,9 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
           payload: payload,
           useExtensions: true,
           useFallback: false,
-        ).timeout(_downloadTimeout);
+        ).timeout(timeout);
+        if (isSuperseded()) return null;
+
         final result = DownloadResult.fromMap(rawResult);
         final rawFilePath = result.filePath?.trim() ?? '';
         if (!result.success || rawFilePath.isEmpty) {
@@ -1112,18 +1153,16 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
                 extensionIdFromVerificationError(reason, knownExtensionIds) ??
                 downloadService;
             blockedThisResolve.add(blockedExtId);
-            _verificationBlockedUntil[blockedExtId] = DateTime.now().add(
-              _verificationCooldown,
-            );
+            _verificationMutedExtensions.add(blockedExtId);
             _lastVerificationRequiredExtension = blockedExtId;
           }
           SmartShuffleDebugLog.instance.log(
             'Resolver',
             'Failed $downloadService/${attempt.quality} for "${candidate.title}": $reason',
           );
-          continue;
+          return null;
         }
-        _verificationBlockedUntil.remove(downloadService);
+        _verificationMutedExtensions.remove(downloadService);
         _lastVerificationRequiredExtension = null;
         _fastProviderStats[downloadService] = (
           durationMs: DateTime.now().difference(attemptStartedAt).inMilliseconds,
@@ -1133,7 +1172,7 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
         var stagedPath = rawFilePath.startsWith('EXISTS:')
             ? rawFilePath.substring('EXISTS:'.length).trim()
             : rawFilePath;
-        if (stagedPath.isEmpty) continue;
+        if (stagedPath.isEmpty || isSuperseded()) return null;
 
         final decryption = result.decryption;
         if (decryption != null) {
@@ -1142,8 +1181,8 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
             descriptor: decryption,
             deleteOriginal: true,
           );
-          if (decrypted == null || decrypted.trim().isEmpty) {
-            continue;
+          if (decrypted == null || decrypted.trim().isEmpty || isSuperseded()) {
+            return null;
           }
           stagedPath = decrypted;
         }
@@ -1158,8 +1197,9 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
             'Resolver',
             'Rejected invalid/unsupported codec output on $downloadService/${attempt.quality} for "${candidate.title}"',
           );
-          continue;
+          return null;
         }
+        if (isSuperseded()) return null;
 
         final cachedPath = await cache.registerTempFile(
           trackKey: candidate.trackKey,
@@ -1174,7 +1214,9 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
         _log.w(
           'Attempt $downloadService/${attempt.quality} failed (${candidate.title}): $error',
         );
+        return null;
       } finally {
+        onEnd(itemId);
         try {
           await _clearItemProgress(itemId);
         } catch (_) {}
@@ -1189,6 +1231,91 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
           }
         } catch (_) {}
       }
+    }
+
+    final racedAttemptKeys = <String>{};
+    if (raceFastest && eligibleAttempts.length > 1) {
+      // Pick first attempt of up to 3 distinct eligible providers (skipping
+      // unverified lossless defaults when Auto mode has faster providers ready).
+      final raceBatch = <({Extension extension, String quality})>[];
+      final seenExts = <String>{};
+      for (final attempt in eligibleAttempts) {
+        if (seenExts.add(attempt.extension.id)) {
+          raceBatch.add(attempt);
+          racedAttemptKeys.add('${attempt.extension.id}|${attempt.quality}');
+          if (raceBatch.length >= 3) break;
+        }
+      }
+
+      if (raceBatch.length >= 2) {
+        final completer = Completer<String?>();
+        final activeItemIds = <String>{};
+        var remaining = raceBatch.length;
+
+        void cancelOtherDownloads(String? keepItemId) {
+          for (final id in activeItemIds.toList(growable: false)) {
+            if (id != keepItemId) {
+              unawaited(_cancelDownload(id).catchError((_) {}));
+            }
+          }
+        }
+
+        for (final attempt in raceBatch) {
+          unawaited(() async {
+            var myItemId = '';
+            final path = await runAttempt(
+              attempt,
+              timeout: _playNowAttemptTimeout,
+              isSuperseded: () =>
+                  completer.isCompleted || (isCancelled?.call() == true),
+              onStart: (id) {
+                myItemId = id;
+                activeItemIds.add(id);
+                if (isCancelled?.call() == true) {
+                  cancelOtherDownloads(null);
+                }
+              },
+              onEnd: activeItemIds.remove,
+            );
+            remaining--;
+            if (path != null && !completer.isCompleted) {
+              completer.complete(path);
+              cancelOtherDownloads(myItemId);
+            } else if (remaining <= 0 && !completer.isCompleted) {
+              completer.complete(null);
+            }
+          }());
+        }
+
+        final raceResult = await completer.future;
+        if (raceResult != null) return raceResult;
+        if (isCancelled?.call() == true) {
+          cancelOtherDownloads(null);
+          return null;
+        }
+      }
+    }
+
+    final remainingTimeout = raceFastest
+        ? _playNowAttemptTimeout
+        : _downloadTimeout;
+    for (final attempt in eligibleAttempts.take(orderedExtensions.length + 2)) {
+      if (isCancelled?.call() == true) return null;
+      if (racedAttemptKeys.contains('${attempt.extension.id}|${attempt.quality}')) {
+        continue;
+      }
+      var activeId = '';
+      final cachedPath = await runAttempt(
+        attempt,
+        timeout: remainingTimeout,
+        isSuperseded: () => isCancelled?.call() == true,
+        onStart: (id) => activeId = id,
+        onEnd: (_) {},
+      );
+      if (isCancelled?.call() == true && activeId.isNotEmpty) {
+        unawaited(_cancelDownload(activeId).catchError((_) {}));
+      }
+      if (cachedPath != null) return cachedPath;
     }
 
     SmartShuffleDebugLog.instance.log(
@@ -1433,13 +1560,18 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
 
     final targetIsrc = target.isrc?.trim().toUpperCase() ?? '';
     final targetTitle = _normalizeText(target.title);
-    final targetTitleCore = _stripBracketSuffix(_normalizeText(target.title));
+    final targetTitleCore = _normalizeText(_stripBracketSuffix(target.title));
     final targetArtist = _normalizePrimaryArtist(target.artist);
+    final allowDistinctiveTitleMatch =
+        (target.extra['aiSuggested'] == true ||
+            SmartShuffleCandidate.isMashupOrEditTitle(target.title)) &&
+        targetTitleCore.split(' ').where((w) => w.isNotEmpty).length >= 2 &&
+        targetTitleCore.length >= 12;
 
     for (final item in candidates) {
       var score = 0;
       final itemTitle = _normalizeText(item.title);
-      final itemTitleCore = _stripBracketSuffix(itemTitle);
+      final itemTitleCore = _normalizeText(_stripBracketSuffix(item.title));
       final itemPrimaryArtist = _normalizePrimaryArtist(item.artist);
 
       final titleExact = targetTitle.isNotEmpty && itemTitle == targetTitle;
@@ -1455,10 +1587,13 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
           .where((a) => a.isNotEmpty)
           .toSet();
       final exactCreditOverlap = targetArtists.any(itemArtists.contains);
-      final artistMatches =
-          targetArtist.isEmpty ||
+      final artistTypoMatch =
           exactCreditOverlap ||
           itemPrimaryArtist == targetArtist ||
+          _isCloseArtistTypo(itemPrimaryArtist, targetArtist);
+      final artistMatches =
+          targetArtist.isEmpty ||
+          artistTypoMatch ||
           (targetArtist.length >= 4 && itemPrimaryArtist.contains(targetArtist));
 
       final itemIsrc = item.isrc?.trim().toUpperCase() ?? '';
@@ -1469,12 +1604,16 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
         score = 1000;
       } else {
         if (!titleExact && !titleCoreExact) continue;
-        if (!artistMatches) continue;
-
-        score = titleExact ? 100 : 80;
-        if (targetArtist.isNotEmpty &&
-            (itemPrimaryArtist == targetArtist || exactCreditOverlap)) {
-          score += 20;
+        if (artistMatches) {
+          score = titleExact ? 100 : 80;
+          if (targetArtist.isNotEmpty &&
+              (itemPrimaryArtist == targetArtist || exactCreditOverlap)) {
+            score += 20;
+          }
+        } else if (allowDistinctiveTitleMatch) {
+          score = titleExact ? 74 : 70;
+        } else {
+          continue;
         }
       }
 
@@ -1512,10 +1651,33 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
         .replaceAll(RegExp(r'\s+'), ' ');
   }
 
-  static String _stripBracketSuffix(String normalized) {
-    return normalized
-        .replaceAll(RegExp(r'\s*[\(\[].*?[\)\]]'), '')
-        .trim();
+  static String _stripBracketSuffix(String raw) {
+    return raw.replaceAll(RegExp(r'\s*[\(\[].*?[\)\]]'), '').trim();
+  }
+
+  static bool _isCloseArtistTypo(String a, String b) {
+    if (a.isEmpty || b.isEmpty) return false;
+    if (a == b) return true;
+    final minLen = a.length < b.length ? a.length : b.length;
+    final maxLen = a.length > b.length ? a.length : b.length;
+    if (minLen < 4) return false;
+    final maxAllowed = minLen >= 8 ? 2 : 1;
+    if (maxLen - minLen > maxAllowed) return false;
+
+    var prev = List<int>.generate(b.length + 1, (j) => j);
+    for (var i = 1; i <= a.length; i++) {
+      final curr = List<int>.filled(b.length + 1, 0);
+      curr[0] = i;
+      for (var j = 1; j <= b.length; j++) {
+        final cost = a.codeUnitAt(i - 1) == b.codeUnitAt(j - 1) ? 0 : 1;
+        var best = prev[j] + 1;
+        if (curr[j - 1] + 1 < best) best = curr[j - 1] + 1;
+        if (prev[j - 1] + cost < best) best = prev[j - 1] + cost;
+        curr[j] = best;
+      }
+      prev = curr;
+    }
+    return prev[b.length] <= maxAllowed;
   }
 
   static String _normalizePrimaryArtist(String artist) {

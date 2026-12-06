@@ -204,7 +204,9 @@ class DeezerListenBrainzSource {
 
       if (dzTrackId == null && isrc != null && isrc.trim().isNotEmpty) {
         final byIsrc = await fetchTrackByIsrc(isrc);
-        if (byIsrc != null) {
+        if (byIsrc != null &&
+            (cleanArtist.isEmpty ||
+                _artistMatchesSeed(byIsrc.artist, cleanArtist))) {
           dzTrackId = byIsrc.providerTrackId;
           dzArtistId = byIsrc.extra['deezerArtistId']?.toString();
           dzAlbumId = byIsrc.extra['deezerAlbumId']?.toString();
@@ -212,12 +214,19 @@ class DeezerListenBrainzSource {
         }
       }
       if (dzTrackId == null && cleanTitle.isNotEmpty && !isMashupOrEdit) {
-        final hits = await searchTracks('$cleanArtist $cleanTitle', limit: 2);
-        if (hits.isNotEmpty) {
-          dzTrackId = hits.first.providerTrackId;
-          dzArtistId ??= hits.first.extra['deezerArtistId']?.toString();
-          dzAlbumId ??= hits.first.extra['deezerAlbumId']?.toString();
-          rank ??= (hits.first.extra['deezerRank'] as num?)?.toInt();
+        final hits = await searchTracks('$cleanArtist $cleanTitle', limit: 5);
+        for (final hit in hits) {
+          final artistOk =
+              cleanArtist.isEmpty ||
+              _artistMatchesSeed(hit.artist, cleanArtist);
+          final titleOk = _titleMatchesSeed(hit.title, cleanTitle);
+          if (artistOk && titleOk) {
+            dzTrackId = hit.providerTrackId;
+            dzArtistId ??= hit.extra['deezerArtistId']?.toString();
+            dzAlbumId ??= hit.extra['deezerAlbumId']?.toString();
+            rank ??= (hit.extra['deezerRank'] as num?)?.toInt();
+            break;
+          }
         }
       }
 
@@ -764,25 +773,10 @@ class DeezerListenBrainzSource {
   }) async {
     if (isrc != null && isrc.trim().isNotEmpty) {
       final isrcTrack = await fetchTrackByIsrc(isrc);
-      final artistId = isrcTrack?.extra['deezerArtistId']?.toString();
-      final albumId = isrcTrack?.extra['deezerAlbumId']?.toString();
-      if (artistId != null && artistId.isNotEmpty) {
-        return (
-          artistId: artistId,
-          albumId: (albumId != null && albumId.isNotEmpty) ? albumId : null,
-        );
-      }
-    }
-
-    if (title.isNotEmpty) {
-      final tracks = await searchTracks('$artist $title', limit: 3);
-      for (final track in tracks) {
-        final artistId = track.extra['deezerArtistId']?.toString();
-        final albumId = track.extra['deezerAlbumId']?.toString();
-        if (artistId != null &&
-            artistId.isNotEmpty &&
-            normalizeLookupText(track.artist)
-                .contains(normalizeLookupText(artist))) {
+      if (isrcTrack != null && _artistMatchesSeed(isrcTrack.artist, artist)) {
+        final artistId = isrcTrack.extra['deezerArtistId']?.toString();
+        final albumId = isrcTrack.extra['deezerAlbumId']?.toString();
+        if (artistId != null && artistId.isNotEmpty) {
           return (
             artistId: artistId,
             albumId: (albumId != null && albumId.isNotEmpty) ? albumId : null,
@@ -791,9 +785,28 @@ class DeezerListenBrainzSource {
       }
     }
 
-    final artists = await searchArtists(artist, limit: 1);
-    if (artists.isNotEmpty) {
-      return (artistId: artists.first.deezerId, albumId: null);
+    if (title.isNotEmpty) {
+      final tracks = await searchTracks('$artist $title', limit: 5);
+      for (final track in tracks) {
+        final artistId = track.extra['deezerArtistId']?.toString();
+        final albumId = track.extra['deezerAlbumId']?.toString();
+        if (artistId != null &&
+            artistId.isNotEmpty &&
+            _artistMatchesSeed(track.artist, artist) &&
+            _titleMatchesSeed(track.title, title)) {
+          return (
+            artistId: artistId,
+            albumId: (albumId != null && albumId.isNotEmpty) ? albumId : null,
+          );
+        }
+      }
+    }
+
+    final artists = await searchArtists(artist, limit: 3);
+    for (final found in artists) {
+      if (_artistMatchesSeed(found.name, artist)) {
+        return (artistId: found.deezerId, albumId: null);
+      }
     }
     return (artistId: null, albumId: null);
   }
@@ -864,24 +877,14 @@ class DeezerListenBrainzSource {
       return const <SmartShuffleCandidate>[];
     }
     final query = cleanArtist.isNotEmpty ? '$cleanTitle $cleanArtist' : cleanTitle;
-    var uri = Uri.parse('$_deezerBase/search/playlist').replace(
+    final uri = Uri.parse('$_deezerBase/search/playlist').replace(
       queryParameters: <String, String>{'q': query, 'limit': '5'},
     );
-    var decoded = await _getJsonMap(
+    final decoded = await _getJsonMap(
       'dz:search_pl:${normalizeLookupText(query)}',
       uri,
     );
-    var data = decoded?['data'];
-    if ((data is! List || data.isEmpty) && cleanArtist.isNotEmpty) {
-      uri = Uri.parse('$_deezerBase/search/playlist').replace(
-        queryParameters: <String, String>{'q': cleanTitle, 'limit': '5'},
-      );
-      decoded = await _getJsonMap(
-        'dz:search_pl:${normalizeLookupText(cleanTitle)}',
-        uri,
-      );
-      data = decoded?['data'];
-    }
+    final data = decoded?['data'];
     if (data is! List || data.isEmpty) return const <SmartShuffleCandidate>[];
 
     final playlistIds = <String>[];
@@ -913,7 +916,9 @@ class DeezerListenBrainzSource {
     for (final batch in batches) {
       final tracks = batch?['data'];
       if (tracks is! List) continue;
-      final seenInThisPlaylist = <String>{};
+      final parsedBatch = <SmartShuffleCandidate>[];
+      var hasMatchingArtist = cleanArtist.isEmpty;
+      var hasWrongArtistSeedTitle = false;
       for (final entry in tracks) {
         if (entry is! Map) continue;
         final candidate = _parseDeezerTrack(
@@ -922,6 +927,24 @@ class DeezerListenBrainzSource {
           reason: 'Co-occurring in public playlists',
         );
         if (candidate == null) continue;
+        if (cleanArtist.isNotEmpty) {
+          if (_artistMatchesSeed(candidate.artist, cleanArtist)) {
+            hasMatchingArtist = true;
+          } else if (_titleMatchesSeed(candidate.title, cleanTitle)) {
+            hasWrongArtistSeedTitle = true;
+          }
+        }
+        parsedBatch.add(candidate);
+      }
+      // Reject mismatched homonym playlists (e.g. Bob Marley's "One Love"
+      // when the seed is Shubh's "One Love").
+      if (cleanArtist.isNotEmpty &&
+          !hasMatchingArtist &&
+          hasWrongArtistSeedTitle) {
+        continue;
+      }
+      final seenInThisPlaylist = <String>{};
+      for (final candidate in parsedBatch) {
         final key = _songKey(candidate.artist, candidate.title);
         if (key == '|' || key == seedKey || !seenInThisPlaylist.add(key)) {
           continue;
@@ -1231,6 +1254,46 @@ class DeezerListenBrainzSource {
 
   static String _songKey(String artist, String title) =>
       '${normalizeLookupText(artist)}|${normalizeLookupText(title)}';
+
+  static bool _artistMatchesSeed(String candidateArtist, String seedArtist) {
+    final seedNorm = normalizeLookupText(seedArtist);
+    final candNorm = normalizeLookupText(candidateArtist);
+    if (seedNorm.isEmpty || candNorm.isEmpty) return false;
+    if (candNorm == seedNorm) return true;
+    final splitPattern = RegExp(
+      r'\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bx\b)\s*',
+      caseSensitive: false,
+    );
+    final seedTokens = seedNorm
+        .split(splitPattern)
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    final candTokens = candNorm
+        .split(splitPattern)
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    if (seedTokens.any(candTokens.contains)) return true;
+    return seedTokens.isNotEmpty &&
+        seedTokens.first.length >= 4 &&
+        candTokens.isNotEmpty &&
+        candTokens.first == seedTokens.first;
+  }
+
+  static bool _titleMatchesSeed(String candidateTitle, String seedTitle) {
+    final seedNorm = normalizeLookupText(seedTitle);
+    final candNorm = normalizeLookupText(candidateTitle);
+    if (seedNorm.isEmpty || candNorm.isEmpty) return false;
+    if (candNorm == seedNorm) return true;
+    final cleanSeed = normalizeLookupText(
+      seedTitle.replaceAll(RegExp(r'\s*[\(\[].*?[\)\]]'), ' '),
+    );
+    final cleanCand = normalizeLookupText(
+      candidateTitle.replaceAll(RegExp(r'\s*[\(\[].*?[\)\]]'), ' '),
+    );
+    return cleanSeed.isNotEmpty && cleanCand == cleanSeed;
+  }
 
   static List<String> _stringList(Object? raw) {
     if (raw is! List) return const <String>[];

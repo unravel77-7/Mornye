@@ -146,7 +146,10 @@ Future<bool> playTrackNowViaTempCache(
     return true;
   }
   final candidate = candidateFromTrack(track);
-  final media = await coordinator.prepareTrackForPlayNow(candidate);
+  final media = await coordinator.prepareTrackForPlayNow(
+    candidate,
+    playToken: playToken,
+  );
   if (!coordinator.isLatestPlayNowGeneration(playToken)) {
     return false;
   }

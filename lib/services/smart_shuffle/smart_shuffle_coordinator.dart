@@ -100,6 +100,7 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
   bool _preserveAnchorOnNextTrackChange = false;
   int _activeTrackGeneration = 0;
   int _playNowGeneration = 0;
+  String? _activePlayNowTargetKey;
   Future<void>? _prefetchTurnFuture;
   Future<List<PlayableMedia>>? _fillFuture;
 
@@ -341,6 +342,13 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
             _log.d('Cache pin update skipped: $error');
           }),
     );
+    final aheadTarget = config.prefetchAheadCount > 0
+        ? config.prefetchAheadCount.clamp(3, 4)
+        : 4;
+    if (isSmartShuffleActive &&
+        upcoming.where((item) => item.smartShuffle).length < aheadTarget) {
+      unawaited(Future<void>.microtask(_triggerImmediateFillIfNeeded));
+    }
   }
 
   @override
@@ -362,8 +370,11 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
       return;
     }
     final activeKey = _trackKeyForMedia(current);
+    final aheadTarget = config.prefetchAheadCount > 0
+        ? config.prefetchAheadCount.clamp(3, 4)
+        : 4;
     final upcomingSmartCount = upcoming.where((item) => item.smartShuffle).length;
-    final needsTopUp = isSmartShuffleActive && upcomingSmartCount < 3;
+    final needsTopUp = isSmartShuffleActive && upcomingSmartCount < aheadTarget;
     if (_lastPrefetchedTrackKey == activeKey && !needsTopUp) {
       return;
     }
@@ -371,15 +382,16 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
         _lastPrefetchedTrackKey == activeKey &&
         _lastTopUpAttemptAt != null &&
         DateTime.now().difference(_lastTopUpAttemptAt!) <
-            const Duration(seconds: 10)) {
+            const Duration(seconds: 6)) {
       return;
     }
 
-    if (!prefetcher.shouldPrefetch(
-      position: position,
-      duration: duration,
-      threshold: config.prefetchThreshold,
-    )) {
+    if (!needsTopUp &&
+        !prefetcher.shouldPrefetch(
+          position: position,
+          duration: duration,
+          threshold: config.prefetchThreshold,
+        )) {
       return;
     }
 
@@ -434,11 +446,15 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
       return;
     }
 
-    if (!prefetcher.shouldPrefetch(
-      position: position,
-      duration: duration,
-      threshold: config.prefetchThreshold,
-    )) {
+    final upcomingSmartAtStart = upcoming
+        .where((item) => item.smartShuffle)
+        .length;
+    if (upcomingSmartAtStart >= aheadTarget &&
+        !prefetcher.shouldPrefetch(
+          position: position,
+          duration: duration,
+          threshold: config.prefetchThreshold,
+        )) {
       return;
     }
 
@@ -614,6 +630,12 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
       SmartShuffleDebugLog.instance.log(
         'Lookahead',
         'On-demand fill ready (${verified.length} track(s))',
+      );
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 250), () {
+          _lastTopUpAttemptAt = null;
+          _triggerImmediateFillIfNeeded();
+        }),
       );
     }
     return [for (final candidate in verified) _playableFromCandidate(candidate)];
@@ -813,9 +835,13 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
   /// Resolves a candidate via the rolling temp cache (respecting preferred
   /// provider & Wi-Fi/Mobile quality fallback) for instant "Play Now".
   Future<PlayableMedia?> prepareTrackForPlayNow(
-    SmartShuffleCandidate candidate,
-  ) async {
+    SmartShuffleCandidate candidate, {
+    int? playToken,
+  }) async {
+    final effectiveToken = playToken ?? _playNowGeneration;
+    _activePlayNowTargetKey = candidate.trackKey;
     await initialize();
+    if (!isLatestPlayNowGeneration(effectiveToken)) return null;
     onManualQueueReset();
     _rememberCandidate(candidate);
     _recordSessionPlayed(candidate);
@@ -830,11 +856,18 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
         candidate: candidate,
         cache: cache,
         config: config,
+        raceFastest: true,
+        isCancelled: () =>
+            _activePlayNowTargetKey != null &&
+            _activePlayNowTargetKey != candidate.trackKey,
       );
-      if (path == null || path.trim().isEmpty) {
+      if (path == null ||
+          path.trim().isEmpty ||
+          !isLatestPlayNowGeneration(effectiveToken)) {
         return null;
       }
       await prefetcher.setActiveTrack(candidate.trackKey);
+      if (!isLatestPlayNowGeneration(effectiveToken)) return null;
       _markKeysCached(<String>[candidate.trackKey, path]);
       SmartShuffleDebugLog.instance.log(
         'PlayNow',
@@ -845,6 +878,10 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
         smartShuffle: false,
       );
     } finally {
+      if (_activePlayNowTargetKey == candidate.trackKey &&
+          isLatestPlayNowGeneration(effectiveToken)) {
+        _activePlayNowTargetKey = null;
+      }
       _setResolvingKeys(<String>[candidate.trackKey], false);
     }
   }

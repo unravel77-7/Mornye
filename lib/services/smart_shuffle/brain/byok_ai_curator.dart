@@ -299,20 +299,62 @@ class ByokAiCurator {
         'webContext.underlyingTracks, titleComponents, and playlistCoOccurrence '
         'for the underlying songs\' subculture and edit aesthetic rather than '
         'a small re-uploader\'s artist name or unrelated generic gym hardstyle. '
+        'ONLY recommend real, verified existing tracks with their REAL '
+        'artist/uploader: NEVER invent fake mashups or fake artist crossovers, '
+        'NEVER glue the seed uploader\'s name onto another artist\'s track, and '
+        'NEVER include " - Artist" inside the "title" field. '
         'Strongly prefer live co-occurring tracks in webContext '
         '(playlistCoOccurrence, albumCoOccurrence, extensionRelated) and '
         'fitting candidates over guessing unrelated older tracks from memory. '
         'Prefer widely loved, high-replay tracks matching webContext over '
         'obscure filler, and avoid slowed/sped-up/instrumental variants of '
         'already-queued songs unless the seed track itself is a variant. '
-        'Generate 8 to 12 fresh co-occurring discovery tracks (mixing core '
-        'peers, fresh unplayed artists in that cultural neighborhood, and gentle '
-        'smooth drift) AND score/rerank any fitting candidates. '
-        'Reply ONLY with strict JSON of the form: '
-        '{"ranked":[{"index":0,"boost":0.9,"reason":"short reason"}],'
-        '"discoveries":[{"title":"...","artist":"...","genre":"...",'
-        '"lane":"core|fresh|drift","reason":"short reason"}]}. '
+        'ALWAYS output 8 to 12 co-occurring tracks in "discoveries" (EVEN when '
+        'candidates is non-empty and EVEN at Familiar discovery), focusing on '
+        'matching cross-artist hits in the exact artist/language/vibe lane that '
+        'are not already listed in candidates or sessionHistory, AND score any '
+        'fitting candidates in "ranked". '
+        'Reply ONLY with strict JSON in this exact order: '
+        '{"discoveries":[{"title":"...","artist":"...","genre":"...",'
+        '"lane":"core|fresh|drift","reason":"short reason"}],'
+        '"ranked":[{"index":0,"boost":0.9,"reason":"short reason"}]}. '
         'boost must be a number between 0.0 and 1.0.';
+
+    final sessionContextText = [
+      if (currentTrack != null) '${currentTrack.title} ${currentTrack.artist} ${currentTrack.genre ?? ''}',
+      for (final c in shortlist) '${c.title} ${c.artist} ${c.genre ?? ''}',
+      if (webContext['relatedArtists'] is List)
+        ...(webContext['relatedArtists'] as List).map((e) => e.toString()),
+      if (webContext['underlyingTracks'] is List)
+        ...(webContext['underlyingTracks'] as List).map((e) => e.toString()),
+      if (webContext['playlistCoOccurrence'] is List)
+        ...(webContext['playlistCoOccurrence'] as List).map((e) => e.toString()),
+    ].join(' ').toLowerCase();
+
+    bool isRelevantToActiveSession(String label) {
+      if (currentTrack == null) return true;
+      final norm = normalizeLookupText(label);
+      if (norm.isEmpty) return false;
+      final parts = norm.split(' ').where((w) => w.length >= 3).toList();
+      if (parts.isEmpty) return false;
+      // Extract artist portion if formatted as "Title - Artist"
+      final artistPart = label.contains(' - ')
+          ? normalizeLookupText(label.split(' - ').last)
+          : norm;
+      if (artistPart.isNotEmpty && sessionContextText.contains(artistPart)) {
+        return true;
+      }
+      return parts.length == 1 && sessionContextText.contains(parts.first);
+    }
+
+    final filteredTodayVibe = [
+      for (final item in todayVibe)
+        if (isRelevantToActiveSession(item)) item,
+    ];
+    final filteredTopArtists = [
+      for (final artist in tasteProfile.topArtists)
+        if (isRelevantToActiveSession(artist)) artist,
+    ];
 
     final payload = <String, Object?>{
       'timeOfDay': bucket.label,
@@ -328,15 +370,18 @@ class ByokAiCurator {
           if (currentTrack.genre != null) 'genre': currentTrack.genre,
         },
       if (webContext.isNotEmpty) 'webContext': webContext,
-      if (todayVibe.isNotEmpty) 'todayVibe': todayVibe.take(6).toList(),
+      if (filteredTodayVibe.isNotEmpty)
+        'todayVibe': filteredTodayVibe.take(6).toList(),
       if (recentHistory.isNotEmpty)
         'sessionHistory': [
           for (final item in recentHistory.take(6))
             '${item.title} - ${item.artist}',
         ],
       'tasteProfile': <String, Object?>{
-        'topArtists': tasteProfile.topArtists.take(5).toList(),
-        'topGenres': tasteProfile.topGenres.take(4).toList(),
+        if (filteredTopArtists.isNotEmpty)
+          'topArtists': filteredTopArtists.take(5).toList(),
+        if (currentTrack == null)
+          'topGenres': tasteProfile.topGenres.take(4).toList(),
         'dislikedArtists': tasteProfile.skippedArtists.take(10).toList(),
       },
       'candidates': [
@@ -394,17 +439,21 @@ class ByokAiCurator {
       }
 
       final result = <SmartShuffleCandidate>[];
-      final seenSongKeys = <String>{
+      final hardBlockedKeys = <String>{
         ...blockedSongKeys,
         for (final item in recentHistory)
           _songKey(item.artist, item.title),
         if (currentTrack != null)
           _songKey(currentTrack.artist, currentTrack.title),
       };
+      final shortlistIndexBySongKey = <String, int>{};
 
       for (var i = 0; i < shortlist.length; i++) {
         final item = shortlist[i];
-        seenSongKeys.add(_songKey(item.artist, item.title));
+        shortlistIndexBySongKey.putIfAbsent(
+          _songKey(item.artist, item.title),
+          () => result.length,
+        );
         final adj = boosts[i];
         final isCoOccurrence = item.extra.containsKey('coOccurrenceSource');
         if (adj != null) {
@@ -428,28 +477,72 @@ class ByokAiCurator {
       }
       if (fallback.length > shortlist.length) {
         for (final tail in fallback.skip(shortlist.length)) {
-          seenSongKeys.add(_songKey(tail.artist, tail.title));
           result.add(tail);
         }
       }
 
-      final rawDiscoveries = parsed['discoveries'];
+      final rawDiscoveries =
+          parsed['discoveries'] ??
+          parsed['recommendations'] ??
+          parsed['tracks'];
       if (rawDiscoveries is List) {
         var discoveryRank = 0;
+        var blockedDrops = 0;
+        var dupDrops = 0;
+        final seenDiscoveryKeys = <String>{};
         final discoveryBonus = 0.06 * (config.discoveryLevel - 0.5);
-        for (final item in rawDiscoveries.take(12)) {
+        for (final item in rawDiscoveries.take(15)) {
           if (item is! Map) continue;
           final map = item.cast<String, dynamic>();
-          final title = map['title']?.toString().trim() ?? '';
+          final rawTitle = map['title']?.toString().trim() ?? '';
           final artist = map['artist']?.toString().trim() ?? '';
+          final title = _sanitizeDiscoveryTitle(rawTitle, artist);
           if (title.isEmpty || artist.isEmpty) continue;
-          if (_isArtistBlocked(artist, blockedArtists, tasteProfile)) continue;
+          if (webContext['isMashupOrEdit'] == true &&
+              currentTrack != null &&
+              normalizeLookupText(artist) ==
+                  normalizeLookupText(currentTrack.artist)) {
+            // Never allow gluing a mashup re-uploader's artist onto AI guesses.
+            blockedDrops++;
+            continue;
+          }
+          if (_isArtistBlocked(artist, blockedArtists, tasteProfile)) {
+            blockedDrops++;
+            continue;
+          }
           final key = _songKey(artist, title);
-          if (!seenSongKeys.add(key)) continue;
+          if (hardBlockedKeys.contains(key)) {
+            blockedDrops++;
+            continue;
+          }
+          if (!seenDiscoveryKeys.add(key)) {
+            dupDrops++;
+            continue;
+          }
 
           final genre = map['genre']?.toString().trim();
           final reason = map['reason']?.toString().trim();
           final lane = map['lane']?.toString().trim().toLowerCase();
+          final existingIdx = shortlistIndexBySongKey[key];
+          final targetScore = (0.96 + discoveryBonus - discoveryRank * 0.015)
+              .clamp(0.60, 0.98);
+          if (existingIdx != null && existingIdx < result.length) {
+            final existing = result[existingIdx];
+            result[existingIdx] = existing.copyWith(
+              score: math.max(existing.score, targetScore),
+              reason: (reason != null && reason.isNotEmpty)
+                  ? reason
+                  : existing.reason,
+              extra: <String, dynamic>{
+                ...existing.extra,
+                'aiVerified': true,
+                if (lane == 'core' || lane == 'fresh' || lane == 'drift')
+                  'aiLane': lane,
+              },
+            );
+            discoveryRank++;
+            continue;
+          }
           result.add(
             SmartShuffleCandidate(
               id: 'ai:$key',
@@ -458,10 +551,7 @@ class ByokAiCurator {
               genre: (genre != null && genre.isNotEmpty) ? genre : null,
               source: '',
               origin: CandidateOrigin.extension,
-              score: (0.96 + discoveryBonus - discoveryRank * 0.015).clamp(
-                0.60,
-                0.98,
-              ),
+              score: targetScore,
               reason: (reason != null && reason.isNotEmpty)
                   ? reason
                   : 'AI vibe match',
@@ -476,12 +566,14 @@ class ByokAiCurator {
         }
         SmartShuffleDebugLog.instance.log(
           'AI',
-          'Generated $discoveryRank vibe discovery pick(s) (${config.discoveryLabel})',
+          discoveryRank > 0
+              ? 'Generated $discoveryRank vibe discovery pick(s) (${config.discoveryLabel})'
+              : 'Generated 0 vibe discovery pick(s) (raw=${rawDiscoveries.length}, blocked=$blockedDrops, dup=$dupDrops)',
         );
       } else {
         SmartShuffleDebugLog.instance.log(
           'AI',
-          'AI JSON missing discoveries list for ${config.aiProvider.name}/$model',
+          'AI JSON missing discoveries list (keys=${parsed.keys.join(',')}) for ${config.aiProvider.name}/$model',
         );
       }
 
@@ -857,7 +949,7 @@ class ByokAiCurator {
         provider == AiProviderType.groq && model.startsWith('openai/gpt-oss');
     final effectiveMaxTokens =
         (provider == AiProviderType.groq && model.startsWith('openai/gpt-oss'))
-        ? (maxOutputTokens < 2048 ? 2048 : maxOutputTokens)
+        ? (maxOutputTokens < 3072 ? 3072 : maxOutputTokens)
         : maxOutputTokens;
     for (var attempt = 0; attempt < 2; attempt++) {
       final body = <String, Object?>{
@@ -1372,6 +1464,24 @@ class ByokAiCurator {
         .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
         .join(' ');
     return words.isEmpty ? 'Mood Mix' : '$words Mix';
+  }
+
+  static String _sanitizeDiscoveryTitle(String rawTitle, String artist) {
+    var title = rawTitle.trim();
+    if (title.isEmpty) return '';
+    final cleanArtist = normalizeLookupText(artist);
+    final sepIdx = title.lastIndexOf(' - ');
+    if (sepIdx > 0) {
+      final trailing = title.substring(sepIdx + 3).trim();
+      final normTrailing = normalizeLookupText(trailing);
+      if (cleanArtist.isNotEmpty &&
+          (normTrailing == cleanArtist ||
+              normTrailing.contains(cleanArtist) ||
+              cleanArtist.contains(normTrailing))) {
+        title = title.substring(0, sepIdx).trim();
+      }
+    }
+    return title;
   }
 
   static String _songKey(String artist, String title) =>
