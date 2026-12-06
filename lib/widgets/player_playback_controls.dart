@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:audio_service/audio_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
@@ -8,7 +10,10 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/settings.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
 import 'package:mornye/services/link/link_source_names.dart';
+import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
+import 'package:mornye/ui/smart_shuffle/smart_shuffle_widgets.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/app_tokens.dart';
 import 'package:mornye/theme/material_expressive.dart';
@@ -641,16 +646,34 @@ _watchPlaybackMode(
       onPressed = () =>
           ref.read(settingsProvider.notifier).setAutoplay(!selected);
     case PlayerPlaybackMode.shuffle:
-      selected = ref.watch(
+      final smartMode = ref.watch(smartShuffleModeProvider);
+      final isRemote = controller.remote != null;
+      final shuffleAll = ref.watch(
         playbackStateProvider.select(
           (state) => state.value?.shuffleMode == AudioServiceShuffleMode.all,
         ),
       );
-      icon = Icons.shuffle;
-      tooltip = selected
-          ? context.l10n.nowPlayingShuffleOn
-          : context.l10n.nowPlayingPlayInOrder;
-      onPressed = () => controller.setShuffle(!selected);
+      final effectiveMode = isRemote
+          ? (shuffleAll ? SmartShuffleMode.shuffle : SmartShuffleMode.off)
+          : (smartMode == SmartShuffleMode.off && shuffleAll
+                ? SmartShuffleMode.shuffle
+                : smartMode);
+      selected = effectiveMode != SmartShuffleMode.off;
+      icon = effectiveMode == SmartShuffleMode.smartShuffle
+          ? Icons.auto_awesome
+          : Icons.shuffle;
+      tooltip = isRemote
+          ? (selected
+                ? context.l10n.nowPlayingShuffleOn
+                : context.l10n.nowPlayingPlayInOrder)
+          : smartShuffleModeTooltip(effectiveMode);
+      onPressed = isRemote
+          ? () => controller.setShuffle(!selected)
+          : () => unawaited(
+              ref
+                  .read(smartShuffleConfigProvider.notifier)
+                  .setMode(nextSmartShuffleMode(effectiveMode)),
+            );
     case PlayerPlaybackMode.repeat:
       final repeatMode = ref.watch(
         playbackStateProvider.select(
@@ -712,6 +735,31 @@ class PlayerPlaybackModeButton extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (mode == PlayerPlaybackMode.shuffle &&
+        ref.read(musicPlayerControllerProvider).remote == null) {
+      final smartMode = ref.watch(smartShuffleModeProvider);
+      final shuffleAll = ref.watch(
+        playbackStateProvider.select(
+          (state) => state.value?.shuffleMode == AudioServiceShuffleMode.all,
+        ),
+      );
+      final effectiveMode = smartMode == SmartShuffleMode.off && shuffleAll
+          ? SmartShuffleMode.shuffle
+          : smartMode;
+      return SmartShuffleModeButton(
+        mode: effectiveMode,
+        colorScheme: colorScheme,
+        secondary: secondary,
+        size: size,
+        iconSize: iconSize,
+        mornyeIconSize: mornyeIconSize,
+        dimWhenOff: dimWhenOff,
+        enabled: enabled,
+        onChanged: (next) => unawaited(
+          ref.read(smartShuffleConfigProvider.notifier).setMode(next),
+        ),
+      );
+    }
     final (:selected, :icon, :tooltip, onPressed: toggle) = _watchPlaybackMode(
       context,
       ref,

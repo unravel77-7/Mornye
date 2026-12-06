@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -8,7 +10,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
+import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
 import 'package:mornye/services/cover_cache_manager.dart';
 import 'package:mornye/services/link/link_protocol.dart';
 import 'package:mornye/services/suggestion_outcomes.dart' show SuggestionAction;
@@ -222,6 +226,15 @@ List<List<ContextMenuAction>> trackOptionMenuGroups(
             if (!played && root.mounted) {
               notify(root.l10n.snackbarFileNotFound);
             }
+          },
+        )
+      else if (ref.read(playerUiEnabledProvider))
+        ContextMenuAction(
+          icon: Icons.play_arrow_rounded,
+          label: 'Play Now (Temp Cache)',
+          onSelected: () {
+            onAction?.call(SuggestionAction.previewed);
+            unawaited(playTrackNowViaTempCache(root, ref, track));
           },
         ),
       ContextMenuAction(
@@ -544,12 +557,43 @@ class _TrackOptionsSheet extends ConsumerWidget {
                       title: context.l10n.trackMetadataPlay,
                       onTap: () => _playLocal(context, ref),
                     )
-                  else if (qualityVariantAction ==
+                  else if (ref.read(playerUiEnabledProvider))
+                    SettingsItem(
+                      icon: Icons.play_arrow_rounded,
+                      title: 'Play Now (Temp Cache)',
+                      subtitle: 'Stream into 600 MB rolling cache immediately',
+                      onTap: () {
+                        final rootContext = Navigator.of(
+                          context,
+                          rootNavigator: true,
+                        ).context;
+                        Navigator.pop(context);
+                        onAction?.call(SuggestionAction.previewed);
+                        unawaited(
+                          playTrackNowViaTempCache(rootContext, ref, track),
+                        );
+                      },
+                    ),
+                  if (qualityVariantAction ==
                       QualityVariantMenuAction.downloadAnotherQuality)
                     SettingsItem(
                       icon: Icons.download_outlined,
                       title: context.l10n.trackOptionDownloadQualityVariant,
                       onTap: () => _downloadQualityVariant(context, ref),
+                    )
+                  else
+                    SettingsItem(
+                      icon: Icons.download_outlined,
+                      title: context.l10n.dialogDownload,
+                      onTap: () {
+                        final rootContext = Navigator.of(
+                          context,
+                          rootNavigator: true,
+                        ).context;
+                        Navigator.pop(context);
+                        onAction?.call(SuggestionAction.downloaded);
+                        downloadSingleTrack(rootContext, ref, track);
+                      },
                     ),
                   if (linkClient != null)
                     SettingsItem(

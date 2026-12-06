@@ -1,5 +1,6 @@
 import 'package:mornye/models/extension.dart';
 import 'package:mornye/models/track.dart';
+import 'package:mornye/utils/artist_utils.dart';
 
 /// Songs suggested under an album, single or playlist and how they were
 /// found.
@@ -290,9 +291,11 @@ Future<CollectionSuggestions> loadCollectionSuggestions({
         (results) => [
           for (final map in results)
             if (Track.fromBackendMap(map) case final track
-                when _artistKey(
-                  track.artistName,
-                ).contains(artist.toLowerCase()))
+                when _artistMatchesExact(
+                      track.artistName,
+                      artist,
+                    ) &&
+                    _scriptMatchesSeed(artist, track.artistName, track.name))
               track,
         ],
         onError: (Object _) => <Track>[],
@@ -314,6 +317,39 @@ String _primaryArtist(String artists) => artists
     .trim();
 
 String _artistKey(String artists) => artists.trim().toLowerCase();
+
+bool _artistMatchesExact(String candidateArtists, String targetArtist) {
+  final target = targetArtist.trim().toLowerCase();
+  if (target.isEmpty) return false;
+  if (_primaryArtist(candidateArtists).toLowerCase() == target) return true;
+  return splitArtistTagValues(
+    candidateArtists,
+  ).any((credited) => credited.trim().toLowerCase() == target);
+}
+
+bool _scriptMatchesSeed(
+  String seedArtist,
+  String candidateArtist,
+  String candidateTitle,
+) {
+  final seedHasNonLatin = _hasNonLatin(seedArtist);
+  if (seedHasNonLatin) return true;
+  return !_hasNonLatin('$candidateArtist $candidateTitle');
+}
+
+bool _hasNonLatin(String text) {
+  for (final rune in text.runes) {
+    if ((rune >= 0x0400 && rune <= 0x052F) ||
+        (rune >= 0x0600 && rune <= 0x06FF) ||
+        (rune >= 0x0900 && rune <= 0x0A7F) ||
+        (rune >= 0x3040 && rune <= 0x30FF) ||
+        (rune >= 0x4E00 && rune <= 0x9FFF) ||
+        (rune >= 0xAC00 && rune <= 0xD7AF)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 String _titleKey(String name) => name
     .toLowerCase()

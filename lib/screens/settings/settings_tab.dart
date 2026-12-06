@@ -11,6 +11,7 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/profile_overview_provider.dart'
     show profileTraitsProvider;
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
 import 'package:mornye/providers/user_profile_provider.dart';
 import 'package:mornye/screens/settings/profile_settings_page.dart';
 import 'package:mornye/screens/settings/profile_share_screen.dart'
@@ -77,6 +78,7 @@ enum _Page {
   donate,
   appearance,
   playback,
+  smartShuffle,
   lyrics,
   spoken,
   library,
@@ -314,6 +316,22 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       searchEntries: searchCatalog.playback,
       pageBuilder: () => const PlaybackSettingsPage(),
     );
+    final smartShuffle = _Destination(
+      id: _Page.smartShuffle,
+      icon: Icons.auto_awesome,
+      iconColor: Colors.deepPurple,
+      title: 'Smart Shuffle & AI',
+      subtitle: 'Recommendations, rolling cache & BYOK AI',
+      keywords: const [
+        'smart shuffle',
+        'ai',
+        'playlist',
+        'cache',
+        'gemini',
+        'groq',
+      ],
+      pageBuilder: () => const ConnectedSmartShuffleSettingsPage(),
+    );
     final lyrics = _Destination(
       id: _Page.lyrics,
       icon: Icons.lyrics_outlined,
@@ -519,14 +537,14 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       // On its own at the top, so its progress reads as the app's status.
       _Group(destinations: [donate]),
       if (builtInPlayer) ...[
-        _Group(destinations: [appearance, playback, lyrics, spoken]),
+        _Group(destinations: [appearance, playback, smartShuffle, lyrics, spoken]),
         sources,
         _Group(destinations: [download, extensions, files, metadata]),
       ] else ...[
         // Download focus: what shapes a download leads the list.
         _Group(destinations: [download, files, metadata, lyrics, extensions]),
         sources,
-        _Group(destinations: [appearance, playback]),
+        _Group(destinations: [appearance, playback, smartShuffle]),
       ],
       _Group(destinations: [app, ?keyboard, cache, backup]),
       _Group(destinations: [logs, about]),

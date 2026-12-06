@@ -1,0 +1,1000 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:mornye/services/autoplay_personalization.dart';
+import 'package:mornye/services/listening_statistics.dart';
+import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
+import 'package:mornye/services/sqlite_helpers.dart' show normalizeLookupText;
+import 'package:mornye/utils/artist_utils.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+final AppLogger _log = AppLogger('LocalTasteProfiler');
+
+/// Coarse listener time-of-day window used for contextual taste profiling.
+enum TimeOfDayBucket {
+  morning('morning'),
+  afternoon('afternoon'),
+  evening('evening'),
+  night('night');
+
+  const TimeOfDayBucket(this.label);
+
+  final String label;
+
+  static TimeOfDayBucket fromDateTime(DateTime time) {
+    final hour = time.hour;
+    if (hour >= 5 && hour < 12) return TimeOfDayBucket.morning;
+    if (hour >= 12 && hour < 17) return TimeOfDayBucket.afternoon;
+    if (hour >= 17 && hour < 22) return TimeOfDayBucket.evening;
+    return TimeOfDayBucket.night;
+  }
+}
+
+class _AffinityRecord {
+  _AffinityRecord({
+    required this.displayName,
+    this.score = 0.0,
+    this.positiveCount = 0,
+    this.skipCount = 0,
+    this.dismissCount = 0,
+    required this.updatedAtMs,
+  });
+
+  String displayName;
+  double score;
+  int positiveCount;
+  int skipCount;
+  int dismissCount;
+  int updatedAtMs;
+
+  double decayedScore(int nowMs) {
+    final ageDays = math.max(0.0, (nowMs - updatedAtMs) / 86400000.0);
+    // 30-day half-life keeps recent taste responsive while retaining favorites.
+    return score * math.pow(0.5, ageDays / 30.0);
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'name': displayName,
+    'score': double.parse(score.toStringAsFixed(3)),
+    if (positiveCount > 0) 'pos': positiveCount,
+    if (skipCount > 0) 'skips': skipCount,
+    if (dismissCount > 0) 'dismiss': dismissCount,
+    'ts': updatedAtMs,
+  };
+
+  factory _AffinityRecord.fromJson(Map<String, dynamic> json) {
+    return _AffinityRecord(
+      displayName: json['name']?.toString() ?? '',
+      score: (json['score'] as num?)?.toDouble() ?? 0.0,
+      positiveCount: (json['pos'] as num?)?.toInt() ?? 0,
+      skipCount: (json['skips'] as num?)?.toInt() ?? 0,
+      dismissCount: (json['dismiss'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['ts'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class _RecentTrackRecord {
+  const _RecentTrackRecord({
+    required this.title,
+    required this.artist,
+    required this.kind,
+    required this.occurredAtMs,
+  });
+
+  final String title;
+  final String artist;
+  final TrackFeedbackKind kind;
+  final int occurredAtMs;
+
+  String get displayLabel =>
+      artist.isNotEmpty ? '$title - $artist' : title;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'title': title,
+    'artist': artist,
+    'kind': kind.name,
+    'ts': occurredAtMs,
+  };
+
+  factory _RecentTrackRecord.fromJson(Map<String, dynamic> json) {
+    final rawKind = json['kind']?.toString();
+    final kind = TrackFeedbackKind.values.firstWhere(
+      (value) => value.name == rawKind,
+      orElse: () => TrackFeedbackKind.played,
+    );
+    return _RecentTrackRecord(
+      title: json['title']?.toString() ?? '',
+      artist: json['artist']?.toString() ?? '',
+      kind: kind,
+      occurredAtMs: (json['ts'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// Tracks playback feedback, blacklists, time-of-day context, and optional
+/// Mornye listening-statistics baselines in a compact local JSON store.
+class LocalTasteProfiler {
+  LocalTasteProfiler({
+    Future<Directory> Function()? directoryProvider,
+    Future<ListeningSummary> Function(DateTime start, DateTime end)? statsLoader,
+    AutoplayPersonalization? autoplayPersonalization,
+    DateTime Function()? now,
+    this.seedFromListeningStats = true,
+  }) : _directoryProvider = directoryProvider ?? getApplicationSupportDirectory,
+       _statsLoader = statsLoader ?? ListeningStatisticsStore.instance.load,
+       _autoplayPersonalization = autoplayPersonalization,
+       _now = now ?? DateTime.now;
+
+  static const String _fileName = 'smart_shuffle_taste.json';
+  static const int _schemaVersion = 1;
+  static const int _maxArtists = 400;
+  static const int _maxTracks = 800;
+  static const int _maxGenres = 150;
+  static const int _maxRecent = 120;
+  static const int _maxBlacklisted = 800;
+  static const int earlySkipThresholdMs = 25000;
+
+  final Future<Directory> Function() _directoryProvider;
+  final Future<ListeningSummary> Function(DateTime start, DateTime end)
+      _statsLoader;
+  final AutoplayPersonalization? _autoplayPersonalization;
+  final DateTime Function() _now;
+  final bool seedFromListeningStats;
+
+  final Map<String, _AffinityRecord> _artists = <String, _AffinityRecord>{};
+  final Map<String, _AffinityRecord> _tracks = <String, _AffinityRecord>{};
+  final Map<String, _AffinityRecord> _genres = <String, _AffinityRecord>{};
+  final Map<String, Map<String, double>> _bucketGenres =
+      <String, Map<String, double>>{};
+  final Map<String, Map<String, double>> _bucketArtists =
+      <String, Map<String, double>>{};
+  final Map<String, String> _seededArtists = <String, String>{};
+  final Map<String, double> _seededArtistWeights = <String, double>{};
+  final List<String> _seededTopTracks = <String>[];
+  final List<_RecentTrackRecord> _recentHistory = <_RecentTrackRecord>[];
+  final Set<String> _blacklistedTrackKeys = <String>{};
+  final Set<String> _blacklistedArtists = <String>{};
+
+  int _feedbackPlays = 0;
+  int _feedbackListeningMs = 0;
+  int _seededPlays = 0;
+  int _seededListeningMs = 0;
+  int _lastSeededAtMs = 0;
+
+  Future<void>? _initFuture;
+  Future<void> _writeTail = Future<void>.value();
+
+  /// Loads persisted taste data from disk once (idempotent).
+  Future<void> initialize() {
+    return _initFuture ??= _loadFromDisk();
+  }
+
+  /// Current time-of-day bucket.
+  TimeOfDayBucket currentTimeBucket([DateTime? at]) =>
+      TimeOfDayBucket.fromDateTime(at ?? _now());
+
+  /// Exposes read-only snapshot of blacklisted track keys/song keys.
+  Set<String> get blacklistedTracks =>
+      Set<String>.unmodifiable(_blacklistedTrackKeys);
+
+  /// Exposes read-only snapshot of blacklisted normalized artist keys.
+  Set<String> get blacklistedArtists =>
+      Set<String>.unmodifiable(_blacklistedArtists);
+
+  /// Returns true if [candidate] or any of its credited artists is blacklisted.
+  bool isBlacklisted(SmartShuffleCandidate candidate) {
+    if (candidate.source.isNotEmpty &&
+        _blacklistedTrackKeys.contains(candidate.source)) {
+      return true;
+    }
+    if (candidate.id.isNotEmpty &&
+        _blacklistedTrackKeys.contains(candidate.id)) {
+      return true;
+    }
+    final songKey = _songKey(candidate.artist, candidate.title);
+    if (songKey != '|' && _blacklistedTrackKeys.contains(songKey)) {
+      return true;
+    }
+    for (final artist in _splitArtists(candidate.artist)) {
+      if (_blacklistedArtists.contains(artist)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Explicitly blacklists a track so it is excluded from recommendations.
+  Future<void> blacklistTrack(SmartShuffleCandidate candidate) async {
+    await initialize();
+    _addBlacklistedTrackKeys(
+      source: candidate.source,
+      trackId: candidate.id,
+      artist: candidate.artist,
+      title: candidate.title,
+    );
+    await _persist();
+  }
+
+  /// Explicitly blacklists an artist so all tracks by them are excluded.
+  Future<void> blacklistArtist(String artist) async {
+    await initialize();
+    final key = normalizeLookupText(artist);
+    if (key.isEmpty) return;
+    _blacklistedArtists.add(key);
+    _trimSet(_blacklistedArtists, _maxBlacklisted);
+    await _persist();
+  }
+
+  /// Removes a track from the blacklist.
+  Future<void> unblacklistTrack(SmartShuffleCandidate candidate) async {
+    await initialize();
+    _blacklistedTrackKeys.remove(candidate.source);
+    _blacklistedTrackKeys.remove(candidate.id);
+    _blacklistedTrackKeys.remove(_songKey(candidate.artist, candidate.title));
+    await _persist();
+  }
+
+  /// Removes an artist from the blacklist.
+  Future<void> unblacklistArtist(String artist) async {
+    await initialize();
+    _blacklistedArtists.remove(normalizeLookupText(artist));
+    await _persist();
+  }
+
+  /// Records a [TrackFeedbackEvent] and persists the updated taste profile.
+  Future<void> recordFeedback(TrackFeedbackEvent event) async {
+    await initialize();
+    final nowMs = event.occurredAt.millisecondsSinceEpoch;
+    final delta = _scoreDeltaForEvent(event);
+    final isPositive = delta > 0;
+    final isEarlySkip = _isEarlySkip(event);
+    final isDismissed = event.kind == TrackFeedbackKind.dismissed;
+
+    // Update artists (split credited artists consistently with Mornye).
+    final artists = _splitArtists(event.artist);
+    for (final rawArtist in _displayArtists(event.artist)) {
+      final key = normalizeLookupText(rawArtist);
+      if (key.isEmpty) continue;
+      final rec = _artists.putIfAbsent(
+        key,
+        () => _AffinityRecord(displayName: rawArtist, updatedAtMs: nowMs),
+      );
+      rec.displayName = rawArtist;
+      rec.score = (rec.score + delta).clamp(-30.0, 50.0);
+      if (isPositive) rec.positiveCount++;
+      if (isEarlySkip) rec.skipCount++;
+      if (isDismissed) rec.dismissCount++;
+      rec.updatedAtMs = nowMs;
+
+      // Auto-blacklist an artist only after repeated explicit dismissals
+      // without offsetting positive engagement.
+      if (rec.dismissCount >= 3 && rec.score <= -6.0) {
+        _blacklistedArtists.add(key);
+        _trimSet(_blacklistedArtists, _maxBlacklisted);
+      }
+    }
+
+    // Update track affinity.
+    final songKey = _songKey(event.artist, event.title);
+    if (songKey != '|') {
+      final trackLabel = event.artist.trim().isNotEmpty
+          ? '${event.title.trim()} - ${event.artist.trim()}'
+          : event.title.trim();
+      final rec = _tracks.putIfAbsent(
+        songKey,
+        () => _AffinityRecord(displayName: trackLabel, updatedAtMs: nowMs),
+      );
+      rec.displayName = trackLabel;
+      rec.score = (rec.score + delta).clamp(-30.0, 40.0);
+      if (isPositive) rec.positiveCount++;
+      if (isEarlySkip) rec.skipCount++;
+      if (isDismissed) rec.dismissCount++;
+      rec.updatedAtMs = nowMs;
+    }
+
+    // Update genres and time-of-day bucket affinities.
+    final bucket = TimeOfDayBucket.fromDateTime(event.occurredAt).label;
+    for (final genre in _splitGenres(event.genre)) {
+      final key = normalizeLookupText(genre);
+      if (key.isEmpty) continue;
+      final rec = _genres.putIfAbsent(
+        key,
+        () => _AffinityRecord(displayName: genre, updatedAtMs: nowMs),
+      );
+      rec.displayName = genre;
+      rec.score = (rec.score + delta * 0.7).clamp(-20.0, 40.0);
+      if (isPositive) rec.positiveCount++;
+      if (isEarlySkip) rec.skipCount++;
+      rec.updatedAtMs = nowMs;
+
+      if (isPositive) {
+        final bucketMap = _bucketGenres.putIfAbsent(
+          bucket,
+          () => <String, double>{},
+        );
+        bucketMap[key] = ((bucketMap[key] ?? 0.0) + delta * 0.6).clamp(0.0, 30.0);
+      }
+    }
+
+    if (isPositive) {
+      for (final artistKey in artists) {
+        final bucketMap = _bucketArtists.putIfAbsent(
+          bucket,
+          () => <String, double>{},
+        );
+        bucketMap[artistKey] =
+            ((bucketMap[artistKey] ?? 0.0) + delta * 0.6).clamp(0.0, 30.0);
+      }
+    }
+
+    if (isDismissed) {
+      _addBlacklistedTrackKeys(
+        source: event.source,
+        trackId: event.trackId,
+        artist: event.artist,
+        title: event.title,
+      );
+    }
+
+    if (event.kind == TrackFeedbackKind.completed ||
+        event.kind == TrackFeedbackKind.replayed ||
+        event.kind == TrackFeedbackKind.played) {
+      _feedbackPlays++;
+      if (event.listenedMs > 0) {
+        _feedbackListeningMs += event.listenedMs;
+      }
+    }
+
+    if (event.title.trim().isNotEmpty && !isDismissed) {
+      _recentHistory.insert(
+        0,
+        _RecentTrackRecord(
+          title: event.title.trim(),
+          artist: event.artist.trim(),
+          kind: event.kind,
+          occurredAtMs: nowMs,
+        ),
+      );
+      if (_recentHistory.length > _maxRecent) {
+        _recentHistory.removeRange(_maxRecent, _recentHistory.length);
+      }
+    }
+
+    _pruneMaps(nowMs);
+    await _persist();
+  }
+
+  /// Seeds baselines safely from [ListeningStatisticsStore] when available,
+  /// then builds a [TasteProfileSummary].
+  Future<TasteProfileSummary> buildSummary({
+    int maxRecentTracks = 30,
+    int lookbackDays = 30,
+  }) async {
+    await initialize();
+    await _maybeSeedFromListeningStats(lookbackDays: lookbackDays);
+
+    final now = _now();
+    final nowMs = now.millisecondsSinceEpoch;
+    final cutoffMs = now
+        .subtract(Duration(days: math.max(1, lookbackDays)))
+        .millisecondsSinceEpoch;
+
+    // Combine feedback artist affinities and seeded listening time baselines.
+    final artistRank = <String, ({String name, double score})>{};
+    for (final entry in _artists.entries) {
+      if (_blacklistedArtists.contains(entry.key)) continue;
+      final score = entry.value.decayedScore(nowMs);
+      if (score > 0.1) {
+        artistRank[entry.key] = (name: entry.value.displayName, score: score);
+      }
+    }
+    for (final entry in _seededArtistWeights.entries) {
+      if (_blacklistedArtists.contains(entry.key)) continue;
+      final existing = artistRank[entry.key];
+      final rec = _artists[entry.key];
+      // Do not revive artists heavily penalized by recent explicit feedback.
+      if (rec != null && rec.score < -2.0) continue;
+      final displayName =
+          existing?.name ?? _seededArtists[entry.key] ?? entry.key;
+      artistRank[entry.key] = (
+        name: displayName,
+        score: (existing?.score ?? 0.0) + entry.value,
+      );
+    }
+
+    final topArtistsList = artistRank.values.toList(growable: false)
+      ..sort((a, b) => b.score.compareTo(a.score));
+
+    final genreList = _genres.values
+        .where((rec) => rec.decayedScore(nowMs) > 0.1)
+        .toList(growable: false)
+      ..sort((a, b) => b.decayedScore(nowMs).compareTo(a.decayedScore(nowMs)));
+
+    final recentSeen = <String>{};
+    final recentTracks = <String>[];
+    for (final item in _recentHistory) {
+      if (item.occurredAtMs < cutoffMs) continue;
+      if (item.kind == TrackFeedbackKind.dismissed ||
+          item.kind == TrackFeedbackKind.skipped) {
+        continue;
+      }
+      final label = item.displayLabel;
+      final key = normalizeLookupText(label);
+      if (key.isEmpty || !recentSeen.add(key)) continue;
+      recentTracks.add(label);
+      if (recentTracks.length >= maxRecentTracks) break;
+    }
+    if (recentTracks.length < maxRecentTracks) {
+      for (final seeded in _seededTopTracks) {
+        final key = normalizeLookupText(seeded);
+        if (key.isEmpty || !recentSeen.add(key)) continue;
+        recentTracks.add(seeded);
+        if (recentTracks.length >= maxRecentTracks) break;
+      }
+    }
+
+    final dislikedArtists = <String>[];
+    final seenDisliked = <String>{};
+    for (final key in _blacklistedArtists) {
+      final name = _artists[key]?.displayName ?? key;
+      if (seenDisliked.add(key)) dislikedArtists.add(name);
+    }
+    final negativeArtists = _artists.entries
+        .where(
+          (entry) =>
+              !_blacklistedArtists.contains(entry.key) &&
+              (entry.value.score <= -2.0 || entry.value.skipCount >= 2),
+        )
+        .toList(growable: false)
+      ..sort((a, b) => a.value.score.compareTo(b.value.score));
+    for (final entry in negativeArtists) {
+      if (seenDisliked.add(entry.key)) {
+        dislikedArtists.add(entry.value.displayName);
+      }
+    }
+
+    return TasteProfileSummary(
+      topArtists: [
+        for (final item in topArtistsList.take(15)) item.name,
+      ],
+      topGenres: [
+        for (final item in genreList.take(10)) item.displayName,
+      ],
+      recentTracks: recentTracks,
+      skippedArtists: dislikedArtists.take(15).toList(growable: false),
+      totalPlays: _feedbackPlays + _seededPlays,
+      totalListeningMs: _feedbackListeningMs + _seededListeningMs,
+      generatedAt: now,
+    );
+  }
+
+  /// Returns top positively scored track labels for prompt grounding / mixes.
+  List<String> getTopTracks({int limit = 15}) {
+    final nowMs = _now().millisecondsSinceEpoch;
+    final positive = _tracks.values
+        .where((rec) => rec.decayedScore(nowMs) > 0.5)
+        .toList(growable: false)
+      ..sort((a, b) => b.decayedScore(nowMs).compareTo(a.decayedScore(nowMs)));
+    final out = <String>[
+      for (final rec in positive.take(limit)) rec.displayName,
+    ];
+    if (out.length < limit) {
+      final seen = out.map(normalizeLookupText).toSet();
+      for (final seeded in _seededTopTracks) {
+        if (seen.add(normalizeLookupText(seeded))) {
+          out.add(seeded);
+          if (out.length >= limit) break;
+        }
+      }
+    }
+    return out;
+  }
+
+  /// Returns track labels that were dismissed or repeatedly early-skipped.
+  List<String> getDislikedTracks({int limit = 20}) {
+    final negative = _tracks.values
+        .where(
+          (rec) => rec.dismissCount > 0 || rec.score <= -2.0 || rec.skipCount >= 2,
+        )
+        .toList(growable: false)
+      ..sort((a, b) => a.score.compareTo(b.score));
+    return [for (final rec in negative.take(limit)) rec.displayName];
+  }
+
+  /// Returns top genres observed for [bucket].
+  List<String> getTopGenresForBucket(
+    TimeOfDayBucket bucket, {
+    int limit = 5,
+  }) {
+    final map = _bucketGenres[bucket.label];
+    if (map == null || map.isEmpty) return const <String>[];
+    final entries = map.entries.toList(growable: false)
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return [
+      for (final entry in entries.take(limit))
+        _genres[entry.key]?.displayName ?? entry.key,
+    ];
+  }
+
+  /// Scores [candidate] using local taste history, time-of-day context,
+  /// session genre match, and anti-repetition spacing.
+  double scoreCandidate(
+    SmartShuffleCandidate candidate, {
+    SmartShuffleCandidate? currentTrack,
+    List<SmartShuffleCandidate> recentHistory = const <SmartShuffleCandidate>[],
+    DateTime? at,
+  }) {
+    if (isBlacklisted(candidate)) return -10.0;
+
+    final now = at ?? _now();
+    final nowMs = now.millisecondsSinceEpoch;
+    final bucket = TimeOfDayBucket.fromDateTime(now).label;
+
+    var total = 0.0;
+
+    // 1. Artist affinity + seeded baseline.
+    final candidateArtists = _splitArtists(candidate.artist);
+    if (candidateArtists.isNotEmpty) {
+      var bestArtistScore = -999.0;
+      for (final artistKey in candidateArtists) {
+        final feedbackScore = _artists[artistKey]?.decayedScore(nowMs) ?? 0.0;
+        final seededScore = _seededArtistWeights[artistKey] ?? 0.0;
+        final combined = feedbackScore + seededScore;
+        if (combined > bestArtistScore) bestArtistScore = combined;
+      }
+      if (bestArtistScore > -999.0) {
+        total += (bestArtistScore / 10.0).clamp(-0.55, 0.50);
+      }
+
+      // Time-of-day artist preference boost.
+      final bucketMap = _bucketArtists[bucket];
+      if (bucketMap != null) {
+        var bucketHit = 0.0;
+        for (final artistKey in candidateArtists) {
+          bucketHit = math.max(bucketHit, bucketMap[artistKey] ?? 0.0);
+        }
+        total += (bucketHit / 20.0).clamp(0.0, 0.12);
+      }
+    }
+
+    // 2. Track affinity (rewards replays/completions, penalizes early skips).
+    final songKey = _songKey(candidate.artist, candidate.title);
+    final trackRec = _tracks[songKey];
+    if (trackRec != null) {
+      total += (trackRec.decayedScore(nowMs) / 10.0).clamp(-0.60, 0.30);
+    } else {
+      // Slight novelty boost for unheard tracks so discovery breathes.
+      total += 0.06;
+    }
+
+    // 3. Genre affinity + session genre continuity + time-of-day genre match.
+    final candidateGenres = _splitGenres(candidate.genre)
+        .map(normalizeLookupText)
+        .where((g) => g.isNotEmpty)
+        .toSet();
+    if (candidateGenres.isNotEmpty) {
+      var genreAffinity = 0.0;
+      for (final genre in candidateGenres) {
+        genreAffinity = math.max(
+          genreAffinity,
+          _genres[genre]?.decayedScore(nowMs) ?? 0.0,
+        );
+      }
+      total += (genreAffinity / 12.0).clamp(-0.20, 0.22);
+
+      if (currentTrack != null) {
+        final seedGenres = _splitGenres(currentTrack.genre)
+            .map(normalizeLookupText)
+            .where((g) => g.isNotEmpty)
+            .toSet();
+        if (candidateGenres.intersection(seedGenres).isNotEmpty) {
+          total += 0.18;
+        }
+      }
+
+      final bucketGenres = _bucketGenres[bucket];
+      if (bucketGenres != null) {
+        var bucketBonus = 0.0;
+        for (final genre in candidateGenres) {
+          bucketBonus = math.max(bucketBonus, bucketGenres[genre] ?? 0.0);
+        }
+        total += (bucketBonus / 20.0).clamp(0.0, 0.12);
+      }
+    }
+
+    // 4. Optional AutoplayPersonalization signal if attached and loaded.
+    final snapshot = _autoplayPersonalization?.rankingSnapshot;
+    if (snapshot != null) {
+      final pref = snapshot.preference(
+        AutoplayLearningTrack(
+          source: candidate.source,
+          title: candidate.title,
+          artist: candidate.artist,
+          album: candidate.album,
+          genre: candidate.genre ?? '',
+          duration: candidate.durationMs != null
+              ? Duration(milliseconds: candidate.durationMs!)
+              : null,
+        ),
+        previous: currentTrack == null
+            ? null
+            : AutoplayLearningTrack(
+                source: currentTrack.source,
+                title: currentTrack.title,
+                artist: currentTrack.artist,
+                album: currentTrack.album,
+                genre: currentTrack.genre ?? '',
+              ),
+        at: now,
+      );
+      total += (pref - 0.5) * 0.25;
+    }
+
+    // 5. Artist variety / fatigue penalty relative to current track & recent tail.
+    if (currentTrack != null) {
+      final currentArtists = _splitArtists(currentTrack.artist).toSet();
+      if (candidateArtists.any(currentArtists.contains)) {
+        total -= 0.35;
+      }
+    }
+    if (recentHistory.isNotEmpty && candidateArtists.isNotEmpty) {
+      final recentTail = recentHistory.length > 5
+          ? recentHistory.sublist(recentHistory.length - 5)
+          : recentHistory;
+      for (final item in recentTail) {
+        final recentArtists = _splitArtists(item.artist).toSet();
+        if (candidateArtists.any(recentArtists.contains)) {
+          total -= 0.16;
+          break;
+        }
+      }
+    }
+
+    return total;
+  }
+
+  /// Clears all persisted taste feedback, blacklists, and seeded baselines.
+  Future<void> clear() async {
+    await initialize();
+    _artists.clear();
+    _tracks.clear();
+    _genres.clear();
+    _bucketGenres.clear();
+    _bucketArtists.clear();
+    _seededArtists.clear();
+    _seededArtistWeights.clear();
+    _seededTopTracks.clear();
+    _recentHistory.clear();
+    _blacklistedTrackKeys.clear();
+    _blacklistedArtists.clear();
+    _feedbackPlays = 0;
+    _feedbackListeningMs = 0;
+    _seededPlays = 0;
+    _seededListeningMs = 0;
+    _lastSeededAtMs = 0;
+
+    _writeTail = _writeTail.then((_) async {
+      try {
+        final dir = await _directoryProvider();
+        final file = File(p.join(dir.path, _fileName));
+        if (await file.exists()) {
+          await file.delete();
+        }
+      } catch (error) {
+        _log.w('Could not delete Smart Shuffle taste file: $error');
+      }
+    });
+    await _writeTail;
+  }
+
+  static double _scoreDeltaForEvent(TrackFeedbackEvent event) {
+    switch (event.kind) {
+      case TrackFeedbackKind.completed:
+        return 2.0;
+      case TrackFeedbackKind.replayed:
+        return 3.0;
+      case TrackFeedbackKind.endorsed:
+        return 3.0;
+      case TrackFeedbackKind.played:
+        if ((event.completionRatio ?? 0.0) >= 0.7 || event.listenedMs >= 60000) {
+          return 1.5;
+        }
+        return 1.0;
+      case TrackFeedbackKind.skipped:
+        if (_isEarlySkip(event)) return -3.0;
+        if ((event.completionRatio ?? 0.0) < 0.75) return -1.0;
+        return 0.0;
+      case TrackFeedbackKind.dismissed:
+        return -5.0;
+    }
+  }
+
+  static bool _isEarlySkip(TrackFeedbackEvent event) {
+    if (event.kind != TrackFeedbackKind.skipped) return false;
+    final ratio = event.completionRatio;
+    if (ratio != null && ratio >= 0.75) return false;
+    return event.listenedMs < earlySkipThresholdMs;
+  }
+
+  void _addBlacklistedTrackKeys({
+    required String source,
+    required String trackId,
+    required String artist,
+    required String title,
+  }) {
+    if (source.trim().isNotEmpty) {
+      _blacklistedTrackKeys.add(source.trim());
+    }
+    if (trackId.trim().isNotEmpty) {
+      _blacklistedTrackKeys.add(trackId.trim());
+    }
+    final songKey = _songKey(artist, title);
+    if (songKey != '|') {
+      _blacklistedTrackKeys.add(songKey);
+    }
+    _trimSet(_blacklistedTrackKeys, _maxBlacklisted);
+  }
+
+  Future<void> _maybeSeedFromListeningStats({int lookbackDays = 30}) async {
+    if (!seedFromListeningStats) return;
+    final now = _now();
+    final nowMs = now.millisecondsSinceEpoch;
+    // Refresh listening statistics seed at most once every 12 hours.
+    if (_lastSeededAtMs > 0 && nowMs - _lastSeededAtMs < 12 * 3600 * 1000) {
+      return;
+    }
+    try {
+      final start = now.subtract(Duration(days: math.max(1, lookbackDays)));
+      final summary = await _statsLoader(start, now);
+      _seededPlays = summary.plays;
+      _seededListeningMs = summary.milliseconds;
+
+      _seededArtists.clear();
+      _seededArtistWeights.clear();
+      var maxArtistMs = 1;
+      for (final ms in summary.artists.values) {
+        if (ms > maxArtistMs) maxArtistMs = ms;
+      }
+      final rankedArtists = summary.artists.entries.toList(growable: false)
+        ..sort((a, b) => b.value.compareTo(a.value));
+      for (final entry in rankedArtists.take(80)) {
+        final key = normalizeLookupText(entry.key);
+        if (key.isEmpty || entry.value <= 0) continue;
+        _seededArtists[key] = entry.key;
+        // Map top artist listening time to a bounded 0.4..4.0 baseline weight.
+        _seededArtistWeights[key] =
+            0.4 + 3.6 * (entry.value / maxArtistMs).clamp(0.0, 1.0);
+      }
+
+      _seededTopTracks
+        ..clear()
+        ..addAll([
+          for (final total in summary.tracks.take(40))
+            if (total.track.title.trim().isNotEmpty)
+              total.track.artist.trim().isNotEmpty
+                  ? '${total.track.title.trim()} - ${total.track.artist.trim()}'
+                  : total.track.title.trim(),
+        ]);
+
+      _lastSeededAtMs = nowMs;
+      await _persist();
+    } catch (error) {
+      // ListeningStatisticsStore uses SQLite; ignore when unavailable (e.g. tests).
+      _log.d('Skipping ListeningStatisticsStore seed: $error');
+    }
+  }
+
+  Future<void> _loadFromDisk() async {
+    try {
+      final dir = await _directoryProvider();
+      final file = File(p.join(dir.path, _fileName));
+      if (!await file.exists()) return;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final map = decoded.cast<String, dynamic>();
+      if (map['version'] != _schemaVersion) return;
+
+      _feedbackPlays = (map['plays'] as num?)?.toInt() ?? 0;
+      _feedbackListeningMs = (map['listeningMs'] as num?)?.toInt() ?? 0;
+      _seededPlays = (map['seededPlays'] as num?)?.toInt() ?? 0;
+      _seededListeningMs = (map['seededListeningMs'] as num?)?.toInt() ?? 0;
+      _lastSeededAtMs = (map['lastSeededAtMs'] as num?)?.toInt() ?? 0;
+
+      _readAffinityMap(map['artists'], _artists);
+      _readAffinityMap(map['tracks'], _tracks);
+      _readAffinityMap(map['genres'], _genres);
+      _readBucketMap(map['bucketGenres'], _bucketGenres);
+      _readBucketMap(map['bucketArtists'], _bucketArtists);
+
+      final seededArt = map['seededArtists'];
+      if (seededArt is Map) {
+        for (final entry in seededArt.entries) {
+          final key = entry.key?.toString() ?? '';
+          final val = entry.value?.toString() ?? '';
+          if (key.isNotEmpty && val.isNotEmpty) _seededArtists[key] = val;
+        }
+      }
+      final seededWeights = map['seededArtistWeights'];
+      if (seededWeights is Map) {
+        for (final entry in seededWeights.entries) {
+          final key = entry.key?.toString() ?? '';
+          final val = (entry.value as num?)?.toDouble();
+          if (key.isNotEmpty && val != null && val.isFinite) {
+            _seededArtistWeights[key] = val;
+          }
+        }
+      }
+      final seededTracks = map['seededTopTracks'];
+      if (seededTracks is List) {
+        for (final item in seededTracks) {
+          final text = item?.toString().trim() ?? '';
+          if (text.isNotEmpty) _seededTopTracks.add(text);
+        }
+      }
+
+      final recent = map['recent'];
+      if (recent is List) {
+        for (final item in recent) {
+          if (item is Map) {
+            _recentHistory.add(
+              _RecentTrackRecord.fromJson(item.cast<String, dynamic>()),
+            );
+          }
+        }
+      }
+
+      _readStringSet(map['blacklistedTracks'], _blacklistedTrackKeys);
+      _readStringSet(map['blacklistedArtists'], _blacklistedArtists);
+    } catch (error) {
+      _log.w('Could not read Smart Shuffle taste file: $error');
+    }
+  }
+
+  Future<void> _persist() {
+    final payload = jsonEncode(<String, dynamic>{
+      'version': _schemaVersion,
+      'plays': _feedbackPlays,
+      'listeningMs': _feedbackListeningMs,
+      'seededPlays': _seededPlays,
+      'seededListeningMs': _seededListeningMs,
+      'lastSeededAtMs': _lastSeededAtMs,
+      'artists': {
+        for (final entry in _artists.entries) entry.key: entry.value.toJson(),
+      },
+      'tracks': {
+        for (final entry in _tracks.entries) entry.key: entry.value.toJson(),
+      },
+      'genres': {
+        for (final entry in _genres.entries) entry.key: entry.value.toJson(),
+      },
+      'bucketGenres': _bucketGenres,
+      'bucketArtists': _bucketArtists,
+      if (_seededArtists.isNotEmpty) 'seededArtists': _seededArtists,
+      if (_seededArtistWeights.isNotEmpty)
+        'seededArtistWeights': _seededArtistWeights,
+      if (_seededTopTracks.isNotEmpty) 'seededTopTracks': _seededTopTracks,
+      'recent': [for (final item in _recentHistory) item.toJson()],
+      'blacklistedTracks': _blacklistedTrackKeys.toList(growable: false),
+      'blacklistedArtists': _blacklistedArtists.toList(growable: false),
+    });
+
+    _writeTail = _writeTail.then((_) async {
+      try {
+        final dir = await _directoryProvider();
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+        final target = File(p.join(dir.path, _fileName));
+        final temp = File(p.join(dir.path, '$_fileName.tmp'));
+        await temp.writeAsString(payload, flush: true);
+        await temp.rename(target.path);
+      } catch (error) {
+        _log.w('Could not persist Smart Shuffle taste file: $error');
+      }
+    });
+    return _writeTail;
+  }
+
+  void _pruneMaps(int nowMs) {
+    _pruneAffinityMap(_artists, _maxArtists, nowMs);
+    _pruneAffinityMap(_tracks, _maxTracks, nowMs);
+    _pruneAffinityMap(_genres, _maxGenres, nowMs);
+  }
+
+  static void _pruneAffinityMap(
+    Map<String, _AffinityRecord> map,
+    int maxEntries,
+    int nowMs,
+  ) {
+    if (map.length <= maxEntries) return;
+    final entries = map.entries.toList(growable: false)
+      ..sort(
+        (a, b) => a.value
+            .decayedScore(nowMs)
+            .abs()
+            .compareTo(b.value.decayedScore(nowMs).abs()),
+      );
+    final toRemove = map.length - maxEntries;
+    for (var i = 0; i < toRemove; i++) {
+      map.remove(entries[i].key);
+    }
+  }
+
+  static void _trimSet(Set<String> set, int maxEntries) {
+    while (set.length > maxEntries) {
+      set.remove(set.first);
+    }
+  }
+
+  static void _readAffinityMap(
+    Object? raw,
+    Map<String, _AffinityRecord> target,
+  ) {
+    if (raw is! Map) return;
+    for (final entry in raw.entries) {
+      final key = entry.key?.toString() ?? '';
+      final value = entry.value;
+      if (key.isEmpty || value is! Map) continue;
+      target[key] = _AffinityRecord.fromJson(value.cast<String, dynamic>());
+    }
+  }
+
+  static void _readBucketMap(
+    Object? raw,
+    Map<String, Map<String, double>> target,
+  ) {
+    if (raw is! Map) return;
+    for (final bucketEntry in raw.entries) {
+      final bucket = bucketEntry.key?.toString() ?? '';
+      final inner = bucketEntry.value;
+      if (bucket.isEmpty || inner is! Map) continue;
+      final out = <String, double>{};
+      for (final entry in inner.entries) {
+        final key = entry.key?.toString() ?? '';
+        final val = (entry.value as num?)?.toDouble();
+        if (key.isNotEmpty && val != null && val.isFinite) {
+          out[key] = val;
+        }
+      }
+      if (out.isNotEmpty) target[bucket] = out;
+    }
+  }
+
+  static void _readStringSet(Object? raw, Set<String> target) {
+    if (raw is! List) return;
+    for (final item in raw) {
+      final text = item?.toString().trim() ?? '';
+      if (text.isNotEmpty) target.add(text);
+    }
+  }
+
+  static List<String> _displayArtists(String rawArtist) {
+    final split = splitArtistTagValues(rawArtist);
+    if (split.isNotEmpty) return split;
+    final trimmed = rawArtist.trim();
+    return trimmed.isEmpty ? const <String>[] : <String>[trimmed];
+  }
+
+  static List<String> _splitArtists(String rawArtist) => [
+    for (final name in _displayArtists(rawArtist))
+      if (normalizeLookupText(name) case final key when key.isNotEmpty) key,
+  ];
+
+  static Iterable<String> _splitGenres(String? rawGenre) sync* {
+    if (rawGenre == null || rawGenre.trim().isEmpty) return;
+    for (final part in rawGenre.split(RegExp(r'[,;/|&]'))) {
+      final trimmed = part.trim();
+      if (trimmed.isNotEmpty) yield trimmed;
+    }
+  }
+
+  static String _songKey(String artist, String title) =>
+      '${normalizeLookupText(artist)}|${normalizeLookupText(title)}';
+}

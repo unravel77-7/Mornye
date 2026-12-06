@@ -1618,6 +1618,13 @@ class _HomeRecommendationTileState
   @override
   Widget build(BuildContext context) {
     final track = widget.track, size = widget.size;
+    final candidateKey = candidateFromTrack(track).trackKey;
+    final isBuffering = ref.watch(
+      smartShuffleResolvingKeysProvider.select(
+        (keys) => keys.contains(candidateKey),
+      ),
+    );
+    final playerEnabled = ref.watch(playerUiEnabledProvider);
     void showOptions({Offset? position, bool held = false}) =>
         TrackCollectionQuickActions.showTrackOptionsSheet(
           context,
@@ -1634,25 +1641,48 @@ class _HomeRecommendationTileState
         title: track.name,
         subtitle: track.artistName,
         explicit: track.isExplicit,
-        semanticLabel:
-            '${context.l10n.dialogDownload}: '
-            '${track.name}, ${track.artistName}',
+        semanticLabel: playerEnabled
+            ? 'Play ${track.name}, ${track.artistName}'
+            : '${context.l10n.dialogDownload}: '
+                  '${track.name}, ${track.artistName}',
         cover: PlayerArtwork(
           artUri: track.coverUrl,
           colorScheme: Theme.of(context).colorScheme,
           cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
           iconSize: 32,
         ),
-        coverAction: PreviewButton(
-          track: track,
-          size: 28,
-          dense: isDesktopPlatform,
-          overArtwork: true,
-          onPreview: () => _acted(SuggestionAction.previewed),
-        ),
+        coverAction: isBuffering
+            ? const DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  shape: BoxShape.circle,
+                ),
+                child: Padding(
+                  padding: EdgeInsets.all(6),
+                  child: SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              )
+            : PreviewButton(
+                track: track,
+                size: 28,
+                dense: isDesktopPlatform,
+                overArtwork: true,
+                onPreview: () => _acted(SuggestionAction.previewed),
+              ),
         onTap: () {
-          _acted(SuggestionAction.downloaded);
-          downloadSingleTrack(context, ref, track);
+          if (playerEnabled) {
+            _acted(SuggestionAction.previewed);
+            unawaited(playTrackNowViaTempCache(context, ref, track));
+          } else {
+            _acted(SuggestionAction.downloaded);
+            downloadSingleTrack(context, ref, track);
+          }
         },
         onLongPress: () => showOptions(held: true),
       ),

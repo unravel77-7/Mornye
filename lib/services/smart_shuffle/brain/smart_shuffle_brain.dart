@@ -1,0 +1,1011 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:mornye/services/smart_shuffle/brain/byok_ai_curator.dart';
+import 'package:mornye/services/smart_shuffle/brain/deezer_listenbrainz_source.dart';
+import 'package:mornye/services/smart_shuffle/brain/local_taste_profiler.dart';
+import 'package:mornye/services/smart_shuffle/models/smart_shuffle_interfaces.dart';
+import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
+import 'package:mornye/services/smart_shuffle/smart_shuffle_debug_log.dart';
+import 'package:mornye/services/sqlite_helpers.dart' show normalizeLookupText;
+import 'package:mornye/utils/artist_utils.dart';
+import 'package:mornye/utils/logger.dart';
+
+final AppLogger _log = AppLogger('SmartShuffleBrain');
+
+/// Concrete [SmartShuffleBrainInterface] combining zero-key similarity graph
+/// discovery (Deezer + ListenBrainz), local taste & feedback scoring,
+/// optional BYOK AI reranking/playlist generation, and Mornye library/network/
+/// extension resolution.
+class SmartShuffleBrain implements SmartShuffleBrainInterface {
+  SmartShuffleBrain({
+    DeezerListenBrainzSource? graphSource,
+    LocalTasteProfiler? tasteProfiler,
+    ByokAiCurator? aiCurator,
+    MornyeTrackResolverBridge? resolver,
+    DateTime Function()? now,
+  }) : _graphSource = graphSource ?? DeezerListenBrainzSource(),
+       _ownsGraphSource = graphSource == null,
+       _tasteProfiler = tasteProfiler ?? LocalTasteProfiler(),
+       _aiCurator = aiCurator ?? ByokAiCurator(),
+       _ownsAiCurator = aiCurator == null,
+       _resolver = resolver,
+       _now = now ?? DateTime.now;
+
+  final DeezerListenBrainzSource _graphSource;
+  final bool _ownsGraphSource;
+  final LocalTasteProfiler _tasteProfiler;
+  final ByokAiCurator _aiCurator;
+  final bool _ownsAiCurator;
+  final MornyeTrackResolverBridge? _resolver;
+  final DateTime Function() _now;
+
+  DeezerListenBrainzSource get graphSource => _graphSource;
+  LocalTasteProfiler get tasteProfiler => _tasteProfiler;
+  ByokAiCurator get aiCurator => _aiCurator;
+
+  void close() {
+    if (_ownsGraphSource) _graphSource.close();
+    if (_ownsAiCurator) _aiCurator.close();
+  }
+
+  @override
+  Future<TasteProfileSummary> buildTasteProfile({
+    int maxRecentTracks = 30,
+    int lookbackDays = 30,
+  }) {
+    return _tasteProfiler.buildSummary(
+      maxRecentTracks: maxRecentTracks,
+      lookbackDays: lookbackDays,
+    );
+  }
+
+  @override
+  Future<void> recordFeedback(TrackFeedbackEvent event) {
+    return _tasteProfiler.recordFeedback(event);
+  }
+
+  @override
+  Future<void> clearHistory() async {
+    await _tasteProfiler.clear();
+    _graphSource.clearCache();
+  }
+
+  @override
+  Future<List<SmartShuffleCandidate>> pickNextTracks({
+    required SmartShuffleCandidate? currentTrack,
+    required List<SmartShuffleCandidate> recentHistory,
+    required List<SmartShuffleCandidate> upcomingQueue,
+    required SmartShuffleConfig config,
+    int count = 5,
+    String vibeSteering = '',
+  }) async {
+    if (count <= 0) return const <SmartShuffleCandidate>[];
+
+    await _tasteProfiler.initialize();
+    final tasteProfile = await _tasteProfiler.buildSummary(
+      maxRecentTracks: 25,
+      lookbackDays: 30,
+    );
+
+    final excludedTrackKeys = <String>{
+      if (currentTrack != null && currentTrack.trackKey.isNotEmpty)
+        currentTrack.trackKey,
+      for (final item in recentHistory)
+        if (item.trackKey.isNotEmpty) item.trackKey,
+      for (final item in upcomingQueue)
+        if (item.trackKey.isNotEmpty) item.trackKey,
+    };
+    final excludedSongKeys = <String>{
+      if (currentTrack != null)
+        _songKey(currentTrack.artist, currentTrack.title),
+      for (final item in recentHistory) _songKey(item.artist, item.title),
+      for (final item in upcomingQueue) _songKey(item.artist, item.title),
+    };
+
+    // Gather session-anchored pools first so older history cannot bleed into
+    // an active session; only fall back to all-time top artists on cold start.
+    final poolFutures = <Future<List<SmartShuffleCandidate>>>[];
+    final hasSessionAnchor =
+        currentTrack != null || recentHistory.isNotEmpty;
+
+    final resolver = _resolver;
+    if (resolver != null) {
+      if (!hasSessionAnchor) {
+        poolFutures.add(_safeFetch(() => resolver.queryLocalLibrary(limit: 40)));
+        for (final topArtist in tasteProfile.topArtists.take(2)) {
+          poolFutures.add(
+            _safeFetch(
+              () => resolver.queryLocalLibrary(artist: topArtist, limit: 12),
+            ),
+          );
+        }
+      }
+      if (currentTrack != null && currentTrack.artist.trim().isNotEmpty) {
+        poolFutures.add(
+          _safeFetch(
+            () => resolver.queryLocalLibrary(
+              artist: currentTrack.artist,
+              limit: 12,
+            ),
+          ),
+        );
+      }
+      if (currentTrack != null &&
+          currentTrack.genre != null &&
+          currentTrack.genre!.trim().isNotEmpty) {
+        poolFutures.add(
+          _safeFetch(
+            () => resolver.queryLocalLibrary(
+              genre: currentTrack.genre,
+              limit: 18,
+            ),
+          ),
+        );
+      }
+      if (config.allowRemoteDiscovery && currentTrack != null) {
+        final seeds = <SmartShuffleCandidate>[
+          currentTrack,
+          ...recentHistory.take(2),
+        ];
+        poolFutures.add(
+          _safeFetch(
+            () => resolver.getRelatedFromExtensions(seeds: seeds, limit: 24),
+          ),
+        );
+        if (currentTrack.artist.trim().isNotEmpty) {
+          poolFutures.add(
+            _safeFetch(
+              () => resolver.queryNetworkServers(
+                query: currentTrack.artist,
+                limit: 12,
+              ),
+            ),
+          );
+        }
+      }
+    }
+
+    if (config.allowRemoteDiscovery) {
+      final seed = _pickGraphSeed(currentTrack, recentHistory, tasteProfile);
+      if (seed.artist.isNotEmpty) {
+        poolFutures.add(
+          _safeFetch(
+            () => _graphSource.fetchSimilarTracks(
+              artist: seed.artist,
+              title: seed.title,
+              isrc: seed.isrc,
+              limit: 25,
+            ),
+          ),
+        );
+      }
+      if (!hasSessionAnchor && tasteProfile.topArtists.isNotEmpty) {
+        poolFutures.add(
+          _safeFetch(
+            () => _graphSource.fetchSimilarTracks(
+              artist: tasteProfile.topArtists.first,
+              limit: 12,
+            ),
+          ),
+        );
+      }
+    }
+
+    final batches = poolFutures.isEmpty
+        ? const <List<SmartShuffleCandidate>>[]
+        : await Future.wait(poolFutures);
+
+    // Merge and deduplicate candidates while preserving local playable paths
+    // and propagating graph similarity scores onto matching owned tracks.
+    final merged = <String, _ScoredEntry>{};
+    for (final batch in batches) {
+      for (final candidate in batch) {
+        if (candidate.title.trim().isEmpty || candidate.artist.trim().isEmpty) {
+          continue;
+        }
+        if (candidate.trackKey.isNotEmpty &&
+            excludedTrackKeys.contains(candidate.trackKey)) {
+          continue;
+        }
+        final songKey = _songKey(candidate.artist, candidate.title);
+        if (songKey == '|' || excludedSongKeys.contains(songKey)) continue;
+        if (_tasteProfiler.isBlacklisted(candidate)) continue;
+
+        final existing = merged[songKey];
+        if (existing == null) {
+          merged[songKey] = _ScoredEntry(
+            candidate: candidate,
+            graphScore: _extractGraphScore(candidate),
+          );
+        } else {
+          merged[songKey] = _mergeScoredEntries(existing, candidate);
+        }
+      }
+    }
+
+    if (merged.isEmpty &&
+        (currentTrack == null || config.aiProvider == AiProviderType.none)) {
+      return const <SmartShuffleCandidate>[];
+    }
+
+    final now = _now();
+    var scored = <SmartShuffleCandidate>[];
+    for (final entry in merged.values) {
+      final candidate = entry.candidate;
+      final tasteScore = _tasteProfiler.scoreCandidate(
+        candidate,
+        currentTrack: currentTrack,
+        recentHistory: recentHistory,
+        at: now,
+      );
+      final sessionResonance = _sessionResonance(
+        candidate,
+        currentTrack: currentTrack,
+        recentHistory: recentHistory,
+      );
+      final sanity = _sessionSanityAdjustment(
+        candidate,
+        currentTrack: currentTrack,
+        recentHistory: recentHistory,
+      );
+      final availabilityBonus = switch (candidate.origin) {
+        CandidateOrigin.localLibrary => 0.06,
+        CandidateOrigin.downloadHistory => 0.05,
+        CandidateOrigin.networkServer => 0.03,
+        CandidateOrigin.extension => 0.0,
+      };
+      final vibeAdjust = _vibeSteeringAdjustment(
+        candidate,
+        vibeSteering: vibeSteering,
+        currentTrack: currentTrack,
+        recentHistory: recentHistory,
+        tasteProfile: tasteProfile,
+      );
+      if (vibeAdjust < -5.0) continue;
+      // Session context dominates (~85%); all-time history is a ~15% tie-breaker.
+      final sessionScore =
+          (entry.graphScore * 0.55 + sessionResonance * 0.45) * 0.85;
+      final historyTieBreaker = tasteScore.clamp(0.0, 1.0) * 0.15;
+      final composite =
+          sessionScore +
+          historyTieBreaker +
+          availabilityBonus +
+          sanity +
+          vibeAdjust;
+      final reason =
+          candidate.reason ??
+          _defaultReason(
+            candidate: candidate,
+            currentTrack: currentTrack,
+            tasteScore: tasteScore,
+          );
+      scored.add(candidate.copyWith(score: composite, reason: reason));
+    }
+
+    scored.sort((a, b) => b.score.compareTo(a.score));
+
+    // Optional BYOK AI primary vibe generator & reranker.
+    if (config.aiProvider != AiProviderType.none) {
+      final hydrated = await _aiCurator.rerankAndExpandCandidates(
+        currentTrack: currentTrack,
+        candidates: scored,
+        tasteProfile: tasteProfile,
+        config: config,
+        timeOfDay: _tasteProfiler.currentTimeBucket(now),
+        recentHistory: recentHistory,
+        count: count.clamp(12, 15),
+        blockedArtists: _tasteProfiler.blacklistedArtists,
+        blockedSongKeys: <String>{
+          ..._tasteProfiler.blacklistedTracks,
+          ...excludedSongKeys,
+        },
+        vibeSteering: vibeSteering,
+      );
+      scored = await _postFilterAndGroundAiPicks(
+        hydrated,
+        excludedTrackKeys: excludedTrackKeys,
+        excludedSongKeys: excludedSongKeys,
+        resolver: resolver,
+      );
+    }
+
+    final effectiveConfig = vibeSteering == 'moreLikeThis'
+        ? config.copyWith(discoveryLevel: 0.15)
+        : vibeSteering == 'newArtists'
+        ? config.copyWith(discoveryLevel: 1.0)
+        : config;
+    final dilution = _applyDilutionAndCooldown(
+      scored,
+      count: count,
+      config: effectiveConfig,
+      currentTrack: currentTrack,
+      recentHistory: recentHistory,
+      upcomingQueue: upcomingQueue,
+      tasteProfile: tasteProfile,
+    );
+    SmartShuffleDebugLog.instance.log(
+      'Brain',
+      'Session="${currentTrack?.title ?? "cold"}" (${config.discoveryLabel}) '
+          '-> ${dilution.tracks.length} tracks '
+          '[core=${dilution.core}, fresh=${dilution.fresh}, '
+          'drift=${dilution.drift}, cooldownSkips=${dilution.cooldownSkips}]',
+    );
+    return dilution.tracks;
+  }
+
+  @override
+  Future<SmartPlaylist> generatePlaylist({
+    required String prompt,
+    required SmartShuffleConfig config,
+    int targetCount = 20,
+  }) async {
+    final playlists = await generatePlaylists(
+      prompt: prompt,
+      config: config,
+      playlistCount: 1,
+      tracksPerPlaylist: targetCount,
+    );
+    if (playlists.isNotEmpty) return playlists.first;
+    return SmartPlaylist(
+      id: 'smart_${_now().millisecondsSinceEpoch}',
+      title: prompt.trim().isEmpty ? 'Smart Mix' : prompt.trim(),
+      prompt: prompt,
+      description: 'No matching tracks available yet',
+      tracks: const <SmartShuffleCandidate>[],
+      createdAt: _now(),
+      providerUsed: AiProviderType.none,
+    );
+  }
+
+  /// Generates 1-4 personalized smart playlists (e.g. Daily Mix, Discover
+  /// Weekly, Mood Mix, Deep Cuts) for the "For You - AI Playlists" view.
+  Future<List<SmartPlaylist>> generatePlaylists({
+    String prompt = '',
+    required SmartShuffleConfig config,
+    int playlistCount = 4,
+    int tracksPerPlaylist = 15,
+  }) async {
+    await _tasteProfiler.initialize();
+    final tasteProfile = await _tasteProfiler.buildSummary(
+      maxRecentTracks: 30,
+      lookbackDays: 30,
+    );
+    final seedPool = await _gatherSeedPool(
+      prompt: prompt,
+      tasteProfile: tasteProfile,
+      config: config,
+    );
+
+    final playlists = await _aiCurator.generateSmartPlaylists(
+      tasteProfile: tasteProfile,
+      seedCandidates: seedPool,
+      config: config,
+      prompt: prompt,
+      timeOfDay: _tasteProfiler.currentTimeBucket(_now()),
+      playlistCount: playlistCount,
+      tracksPerPlaylist: tracksPerPlaylist,
+      blockedArtists: _tasteProfiler.blacklistedArtists,
+      blockedSongKeys: _tasteProfiler.blacklistedTracks,
+    );
+
+    return _resolveOwnedTracksInPlaylists(playlists);
+  }
+
+  Future<List<SmartShuffleCandidate>> _gatherSeedPool({
+    required String prompt,
+    required TasteProfileSummary tasteProfile,
+    required SmartShuffleConfig config,
+  }) async {
+    final futures = <Future<List<SmartShuffleCandidate>>>[];
+    final cleanPrompt = prompt.trim();
+    final resolver = _resolver;
+
+    if (resolver != null) {
+      futures.add(_safeFetch(() => resolver.queryLocalLibrary(limit: 50)));
+      if (cleanPrompt.isNotEmpty) {
+        futures.add(
+          _safeFetch(
+            () => resolver.queryLocalLibrary(query: cleanPrompt, limit: 30),
+          ),
+        );
+      }
+      for (final artist in tasteProfile.topArtists.take(3)) {
+        futures.add(
+          _safeFetch(
+            () => resolver.queryLocalLibrary(artist: artist, limit: 10),
+          ),
+        );
+      }
+      if (config.allowRemoteDiscovery && cleanPrompt.isNotEmpty) {
+        futures.add(
+          _safeFetch(
+            () => resolver.searchExtensions(query: cleanPrompt, limit: 15),
+          ),
+        );
+        futures.add(
+          _safeFetch(
+            () => resolver.queryNetworkServers(query: cleanPrompt, limit: 15),
+          ),
+        );
+      }
+    }
+
+    if (config.allowRemoteDiscovery) {
+      if (cleanPrompt.isNotEmpty) {
+        futures.add(
+          _safeFetch(() => _graphSource.searchTracks(cleanPrompt, limit: 15)),
+        );
+      }
+      for (final artist in tasteProfile.topArtists.take(2)) {
+        futures.add(
+          _safeFetch(
+            () => _graphSource.fetchSimilarTracks(artist: artist, limit: 18),
+          ),
+        );
+      }
+    }
+
+    final batches = futures.isEmpty
+        ? const <List<SmartShuffleCandidate>>[]
+        : await Future.wait(futures);
+
+    final merged = <String, _ScoredEntry>{};
+    for (final batch in batches) {
+      for (final candidate in batch) {
+        if (candidate.title.trim().isEmpty || candidate.artist.trim().isEmpty) {
+          continue;
+        }
+        if (_tasteProfiler.isBlacklisted(candidate)) continue;
+        final key = _songKey(candidate.artist, candidate.title);
+        if (key == '|') continue;
+        final existing = merged[key];
+        if (existing == null) {
+          merged[key] = _ScoredEntry(
+            candidate: candidate,
+            graphScore: _extractGraphScore(candidate),
+          );
+        } else {
+          merged[key] = _mergeScoredEntries(existing, candidate);
+        }
+      }
+    }
+
+    final now = _now();
+    final list = <SmartShuffleCandidate>[
+      for (final entry in merged.values)
+        entry.candidate.copyWith(
+          score:
+              entry.graphScore * 0.5 +
+              _tasteProfiler.scoreCandidate(entry.candidate, at: now) * 0.6 +
+              (entry.candidate.origin == CandidateOrigin.localLibrary ? 0.12 : 0.0),
+        ),
+    ]..sort((a, b) => b.score.compareTo(a.score));
+    return list;
+  }
+
+  Future<List<SmartShuffleCandidate>> _postFilterAndGroundAiPicks(
+    List<SmartShuffleCandidate> candidates, {
+    required Set<String> excludedTrackKeys,
+    required Set<String> excludedSongKeys,
+    required MornyeTrackResolverBridge? resolver,
+  }) async {
+    final out = <SmartShuffleCandidate>[];
+    final seen = <String>{};
+    var localLookups = 0;
+
+    for (var item in candidates) {
+      if (item.title.trim().isEmpty || item.artist.trim().isEmpty) continue;
+      if (item.trackKey.isNotEmpty && excludedTrackKeys.contains(item.trackKey)) {
+        continue;
+      }
+      final key = _songKey(item.artist, item.title);
+      if (key == '|' || excludedSongKeys.contains(key) || !seen.add(key)) {
+        continue;
+      }
+      if (_tasteProfiler.isBlacklisted(item)) continue;
+
+      if (item.source.isEmpty &&
+          item.extra['aiSuggested'] == true &&
+          resolver != null &&
+          localLookups < 4) {
+        localLookups++;
+        item = await _matchLocalIfOwned(item, resolver);
+      }
+      out.add(item);
+    }
+    return out;
+  }
+
+  Future<List<SmartPlaylist>> _resolveOwnedTracksInPlaylists(
+    List<SmartPlaylist> playlists,
+  ) async {
+    final resolver = _resolver;
+    if (resolver == null) return playlists;
+
+    var localLookups = 0;
+    final updated = <SmartPlaylist>[];
+    for (final playlist in playlists) {
+      final resolvedTracks = <SmartShuffleCandidate>[];
+      final seen = <String>{};
+      for (var track in playlist.tracks) {
+        final key = _songKey(track.artist, track.title);
+        if (key == '|' || !seen.add(key)) continue;
+        if (_tasteProfiler.isBlacklisted(track)) continue;
+
+        if (track.source.isEmpty && localLookups < 12) {
+          localLookups++;
+          track = await _matchLocalIfOwned(track, resolver);
+        }
+        resolvedTracks.add(track);
+      }
+      updated.add(playlist.copyWith(tracks: resolvedTracks));
+    }
+    return updated;
+  }
+
+  Future<SmartShuffleCandidate> _matchLocalIfOwned(
+    SmartShuffleCandidate candidate,
+    MornyeTrackResolverBridge resolver,
+  ) async {
+    final hits = await _safeFetch(
+      () => resolver.queryLocalLibrary(
+        query: '${candidate.title} ${candidate.artist}',
+        limit: 4,
+      ),
+    );
+    final targetKey = _songKey(candidate.artist, candidate.title);
+    for (final hit in hits) {
+      if (_songKey(hit.artist, hit.title) == targetKey) {
+        return hit.copyWith(
+          score: candidate.score,
+          reason: candidate.reason ?? hit.reason,
+        );
+      }
+    }
+    return candidate;
+  }
+
+  static double _vibeSteeringAdjustment(
+    SmartShuffleCandidate candidate, {
+    required String vibeSteering,
+    required SmartShuffleCandidate? currentTrack,
+    required List<SmartShuffleCandidate> recentHistory,
+    required TasteProfileSummary tasteProfile,
+  }) {
+    if (vibeSteering.isEmpty) return 0.0;
+    final candText =
+        '${candidate.title} ${candidate.genre ?? ''} ${candidate.reason ?? ''}'
+            .toLowerCase();
+    final candArtist = _primaryArtistKey(candidate.artist);
+    switch (vibeSteering) {
+      case 'newArtists':
+        final knownArtists = <String>{
+          if (currentTrack != null) _primaryArtistKey(currentTrack.artist),
+          for (final h in recentHistory) _primaryArtistKey(h.artist),
+          for (final a in tasteProfile.topArtists) normalizeLookupText(a),
+        }..remove('');
+        if (candArtist.isNotEmpty && knownArtists.contains(candArtist)) {
+          return -10.0;
+        }
+        return 0.20;
+      case 'moreChill':
+        const chillWords = <String>[
+          'chill',
+          'acoustic',
+          'ambient',
+          'lofi',
+          'lo-fi',
+          'slowed',
+          'soft',
+          'mellow',
+          'piano',
+          'calm',
+        ];
+        const hypeWords = <String>[
+          'phonk',
+          'hardstyle',
+          'metal',
+          'nightcore',
+          'sped up',
+        ];
+        var adj = 0.0;
+        if (chillWords.any(candText.contains)) adj += 0.25;
+        if (hypeWords.any(candText.contains)) adj -= 0.30;
+        return adj;
+      case 'higherEnergy':
+        const energyWords = <String>[
+          'hyperpop',
+          'phonk',
+          'dance',
+          'electronic',
+          'club',
+          'remix',
+          'upbeat',
+          'energetic',
+          'fast',
+          'pop',
+        ];
+        const calmWords = <String>['ambient', 'sleep', 'meditation', 'lullaby'];
+        var adj = 0.0;
+        if (energyWords.any(candText.contains)) adj += 0.25;
+        if (calmWords.any(candText.contains)) adj -= 0.30;
+        return adj;
+      case 'moreLikeThis':
+        final currGenre = normalizeLookupText(currentTrack?.genre);
+        final candGenre = normalizeLookupText(candidate.genre);
+        if (currGenre.isNotEmpty &&
+            candGenre.isNotEmpty &&
+            (candGenre.contains(currGenre) || currGenre.contains(candGenre))) {
+          return 0.25;
+        }
+        return 0.0;
+      default:
+        return 0.0;
+    }
+  }
+
+  static double _sessionResonance(
+    SmartShuffleCandidate candidate, {
+    required SmartShuffleCandidate? currentTrack,
+    required List<SmartShuffleCandidate> recentHistory,
+  }) {
+    if (currentTrack == null && recentHistory.isEmpty) return 0.35;
+    var resonance = 0.0;
+    final candGenre = normalizeLookupText(candidate.genre);
+    final currGenre = normalizeLookupText(currentTrack?.genre);
+    if (candGenre.isNotEmpty && currGenre.isNotEmpty) {
+      if (candGenre == currGenre ||
+          candGenre.contains(currGenre) ||
+          currGenre.contains(candGenre)) {
+        resonance += 0.55;
+      }
+    }
+    final candArtist = _primaryArtistKey(candidate.artist);
+    final currArtist = _primaryArtistKey(currentTrack?.artist ?? '');
+    if (candArtist.isNotEmpty && candArtist == currArtist) {
+      resonance += 0.25;
+    }
+    if (candidate.extra['aiSuggested'] == true) {
+      resonance += 0.45;
+    }
+    if (candidate.extra.containsKey('graphSources')) {
+      resonance += 0.30;
+    }
+    return resonance.clamp(0.0, 1.0);
+  }
+
+  static double _sessionSanityAdjustment(
+    SmartShuffleCandidate candidate, {
+    required SmartShuffleCandidate? currentTrack,
+    required List<SmartShuffleCandidate> recentHistory,
+  }) {
+    final text = '${candidate.title} ${candidate.artist}'.toLowerCase();
+    final sessionText =
+        '${currentTrack?.title ?? ''} ${currentTrack?.artist ?? ''}';
+    const nonMusicKeywords = <String>[
+      'documentary',
+      'documentaire',
+      'podcast',
+      'interview',
+      'audiobook',
+      'episode ',
+    ];
+    final isSessionNonMusic = nonMusicKeywords.any(
+      (k) => sessionText.toLowerCase().contains(k),
+    );
+    if (!isSessionNonMusic && nonMusicKeywords.any(text.contains)) {
+      return -0.75;
+    }
+    if (currentTrack != null) {
+      final sessionHasNonLatin = _hasNonLatinScript(sessionText);
+      final candHasNonLatin = _hasNonLatinScript(
+        '${candidate.title} ${candidate.artist}',
+      );
+      if (!sessionHasNonLatin && candHasNonLatin) {
+        return -0.45;
+      }
+    }
+    return 0.0;
+  }
+
+  static bool _hasNonLatinScript(String text) {
+    for (final rune in text.runes) {
+      // Devanagari/Gurmukhi/Arabic/Cyrillic/CJK ranges
+      if ((rune >= 0x0400 && rune <= 0x052F) ||
+          (rune >= 0x0600 && rune <= 0x06FF) ||
+          (rune >= 0x0900 && rune <= 0x0A7F) ||
+          (rune >= 0x3040 && rune <= 0x30FF) ||
+          (rune >= 0x4E00 && rune <= 0x9FFF) ||
+          (rune >= 0xAC00 && rune <= 0xD7AF)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static ({
+    List<SmartShuffleCandidate> tracks,
+    int core,
+    int fresh,
+    int drift,
+    int cooldownSkips,
+  })
+  _applyDilutionAndCooldown(
+    List<SmartShuffleCandidate> ranked, {
+    required int count,
+    required SmartShuffleConfig config,
+    required SmartShuffleCandidate? currentTrack,
+    required List<SmartShuffleCandidate> recentHistory,
+    required List<SmartShuffleCandidate> upcomingQueue,
+    required TasteProfileSummary tasteProfile,
+  }) {
+    if (ranked.isEmpty || count <= 0) {
+      return (
+        tracks: const <SmartShuffleCandidate>[],
+        core: 0,
+        fresh: 0,
+        drift: 0,
+        cooldownSkips: 0,
+      );
+    }
+
+    final recentArtists = <String>{
+      for (final item in recentHistory) _primaryArtistKey(item.artist),
+      for (final item in tasteProfile.topArtists) normalizeLookupText(item),
+    }..remove('');
+    final sessionGenre = normalizeLookupText(currentTrack?.genre);
+
+    final corePool = <SmartShuffleCandidate>[];
+    final freshPool = <SmartShuffleCandidate>[];
+    final driftPool = <SmartShuffleCandidate>[];
+    final seenSongs = <String>{};
+
+    for (final item in ranked) {
+      final songKey = _songKey(item.artist, item.title);
+      if (!seenSongs.add(songKey)) continue;
+      final aiLane = item.extra['aiLane']?.toString();
+      final artistKey = _primaryArtistKey(item.artist);
+      final genreKey = normalizeLookupText(item.genre);
+      final sameGenre =
+          sessionGenre.isNotEmpty &&
+          genreKey.isNotEmpty &&
+          (genreKey == sessionGenre ||
+              genreKey.contains(sessionGenre) ||
+              sessionGenre.contains(genreKey));
+
+      if (aiLane == 'drift') {
+        driftPool.add(item);
+      } else if (aiLane == 'fresh' ||
+          (!recentArtists.contains(artistKey) &&
+              item.origin == CandidateOrigin.extension)) {
+        freshPool.add(item);
+      } else if (aiLane == 'core' ||
+          sameGenre ||
+          item.origin == CandidateOrigin.localLibrary ||
+          item.origin == CandidateOrigin.downloadHistory ||
+          item.score >= 0.65) {
+        corePool.add(item);
+      } else {
+        driftPool.add(item);
+      }
+    }
+
+    // 40/40/20 balanced dilution scaled by discoveryLevel (0..1).
+    final level = config.discoveryLevel.clamp(0.0, 1.0);
+    final coreShare = (0.65 - level * 0.45).clamp(0.20, 0.65);
+    final freshShare = (0.25 + level * 0.30).clamp(0.25, 0.55);
+    final targetCore = (count * coreShare).round();
+    final targetFresh = (count * freshShare).round();
+    final targetDrift = math.max(0, count - targetCore - targetFresh);
+
+    // Seed artist cooldown with current track, recent 2, and upcoming 2.
+    final cooldownWindow = <String>[
+      if (currentTrack != null) _primaryArtistKey(currentTrack.artist),
+      for (final item in recentHistory.reversed.take(2))
+        _primaryArtistKey(item.artist),
+      for (final item in upcomingQueue.take(2))
+        _primaryArtistKey(item.artist),
+    ].where((a) => a.isNotEmpty).toList();
+
+    final picked = <SmartShuffleCandidate>[];
+    var pickedCore = 0;
+    var pickedFresh = 0;
+    var pickedDrift = 0;
+    var cooldownSkips = 0;
+
+    SmartShuffleCandidate? takeFrom(List<SmartShuffleCandidate> pool) {
+      for (var i = 0; i < pool.length; i++) {
+        final cand = pool[i];
+        final artistKey = _primaryArtistKey(cand.artist);
+        if (artistKey.isNotEmpty && cooldownWindow.contains(artistKey)) {
+          cooldownSkips++;
+          continue;
+        }
+        pool.removeAt(i);
+        if (artistKey.isNotEmpty) {
+          cooldownWindow.add(artistKey);
+          if (cooldownWindow.length > 4) cooldownWindow.removeAt(0);
+        }
+        return cand;
+      }
+      return null;
+    }
+
+    while (picked.length < count) {
+      SmartShuffleCandidate? next;
+      if (pickedCore < targetCore) {
+        next = takeFrom(corePool);
+        if (next != null) pickedCore++;
+      }
+      if (next == null && pickedFresh < targetFresh) {
+        next = takeFrom(freshPool);
+        if (next != null) pickedFresh++;
+      }
+      if (next == null && pickedDrift < targetDrift) {
+        next = takeFrom(driftPool);
+        if (next != null) pickedDrift++;
+      }
+      if (next == null) {
+        next = takeFrom(corePool);
+        if (next != null) {
+          pickedCore++;
+        } else {
+          next = takeFrom(freshPool);
+          if (next != null) {
+            pickedFresh++;
+          } else {
+            next = takeFrom(driftPool);
+            if (next != null) pickedDrift++;
+          }
+        }
+      }
+      if (next == null) break;
+      picked.add(next);
+    }
+
+    // Relax cooldown only if still under count.
+    if (picked.length < count) {
+      for (final pool in [corePool, freshPool, driftPool]) {
+        while (picked.length < count && pool.isNotEmpty) {
+          picked.add(pool.removeAt(0));
+        }
+      }
+    }
+
+    return (
+      tracks: picked,
+      core: pickedCore,
+      fresh: pickedFresh,
+      drift: pickedDrift,
+      cooldownSkips: cooldownSkips,
+    );
+  }
+
+  static ({String artist, String title, String? isrc}) _pickGraphSeed(
+    SmartShuffleCandidate? currentTrack,
+    List<SmartShuffleCandidate> recentHistory,
+    TasteProfileSummary tasteProfile,
+  ) {
+    if (currentTrack != null && currentTrack.artist.trim().isNotEmpty) {
+      return (
+        artist: currentTrack.artist,
+        title: currentTrack.title,
+        isrc: currentTrack.isrc,
+      );
+    }
+    for (var i = recentHistory.length - 1; i >= 0; i--) {
+      final item = recentHistory[i];
+      if (item.artist.trim().isNotEmpty) {
+        return (artist: item.artist, title: item.title, isrc: item.isrc);
+      }
+    }
+    if (tasteProfile.topArtists.isNotEmpty) {
+      return (
+        artist: tasteProfile.topArtists.first,
+        title: '',
+        isrc: null,
+      );
+    }
+    return (artist: '', title: '', isrc: null);
+  }
+
+  static double _extractGraphScore(SmartShuffleCandidate candidate) {
+    if (candidate.origin == CandidateOrigin.extension ||
+        candidate.extra.containsKey('graphSources')) {
+      return candidate.score.clamp(0.0, 1.0);
+    }
+    return 0.0;
+  }
+
+  static _ScoredEntry _mergeScoredEntries(
+    _ScoredEntry existing,
+    SmartShuffleCandidate incoming,
+  ) {
+    final existingPriority = _originPriority(existing.candidate.origin);
+    final incomingPriority = _originPriority(incoming.origin);
+    final preferred = incomingPriority > existingPriority
+        ? incoming
+        : existing.candidate;
+    final secondary = identical(preferred, incoming)
+        ? existing.candidate
+        : incoming;
+
+    final combinedGraph = math.max(
+      existing.graphScore,
+      _extractGraphScore(incoming),
+    );
+    return _ScoredEntry(
+      candidate: preferred.copyWith(
+        album: preferred.album.isNotEmpty ? preferred.album : secondary.album,
+        genre: preferred.genre ?? secondary.genre,
+        isrc: preferred.isrc ?? secondary.isrc,
+        durationMs: preferred.durationMs ?? secondary.durationMs,
+        coverUrl: preferred.coverUrl ?? secondary.coverUrl,
+        reason: secondary.origin == CandidateOrigin.extension &&
+                secondary.reason != null
+            ? secondary.reason
+            : (preferred.reason ?? secondary.reason),
+      ),
+      graphScore: combinedGraph,
+    );
+  }
+
+  static int _originPriority(CandidateOrigin origin) => switch (origin) {
+    CandidateOrigin.localLibrary => 4,
+    CandidateOrigin.downloadHistory => 3,
+    CandidateOrigin.networkServer => 2,
+    CandidateOrigin.extension => 1,
+  };
+
+  static String _defaultReason({
+    required SmartShuffleCandidate candidate,
+    required SmartShuffleCandidate? currentTrack,
+    required double tasteScore,
+  }) {
+    if (currentTrack != null &&
+        candidate.genre != null &&
+        currentTrack.genre != null &&
+        normalizeLookupText(candidate.genre) ==
+            normalizeLookupText(currentTrack.genre)) {
+      return 'Matches ${candidate.genre} vibe';
+    }
+    if (tasteScore >= 0.25) {
+      return 'Matches your taste profile';
+    }
+    if (candidate.origin == CandidateOrigin.localLibrary) {
+      return 'From your library';
+    }
+    return 'Smart Shuffle pick';
+  }
+
+  Future<List<SmartShuffleCandidate>> _safeFetch(
+    Future<List<SmartShuffleCandidate>> Function() call,
+  ) async {
+    try {
+      return await call();
+    } catch (error) {
+      _log.d('Candidate source fetch skipped: $error');
+      return const <SmartShuffleCandidate>[];
+    }
+  }
+
+  static String _primaryArtistKey(String rawArtist) {
+    final split = splitArtistTagValues(rawArtist);
+    if (split.isNotEmpty) return normalizeLookupText(split.first);
+    return normalizeLookupText(rawArtist);
+  }
+
+  static String _songKey(String artist, String title) =>
+      '${normalizeLookupText(artist)}|${normalizeLookupText(title)}';
+}
+
+class _ScoredEntry {
+  const _ScoredEntry({
+    required this.candidate,
+    required this.graphScore,
+  });
+
+  final SmartShuffleCandidate candidate;
+  final double graphScore;
+}

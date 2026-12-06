@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:audio_service/audio_service.dart' show MediaItem;
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +9,8 @@ import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/library_collections_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
+import 'package:mornye/ui/smart_shuffle/smart_shuffle_widgets.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/widgets/desktop/desktop_selection.dart';
 import 'package:mornye/widgets/desktop/desktop_window.dart'
@@ -185,6 +189,33 @@ class _MornyeQueuePanelRowState extends State<MornyeQueuePanelRow> {
                           ),
                         ),
                       ),
+                      if (widget.item.extras?['smartShuffle'] == true) ...[
+                        const SizedBox(width: 4),
+                        Consumer(
+                          builder: (context, ref, _) =>
+                              SmartShuffleQueueAccessory(
+                            isSmartSuggested: true,
+                            reason: widget.item.extras?['smartShuffleReason']
+                                ?.toString(),
+                            foregroundColor: marked
+                                ? Colors.white
+                                : widget.foreground.withValues(alpha: 0.72),
+                            badgeBackgroundColor: widget.foreground.withValues(
+                              alpha: 0.14,
+                            ),
+                            onNotInterested: () {
+                              unawaited(
+                                ref
+                                    .read(smartShuffleCoordinatorProvider)
+                                    .dismissMediaItem(widget.item),
+                              );
+                              ref
+                                  .read(musicPlayerControllerProvider)
+                                  .removeQueuedItem(widget.item);
+                            },
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: 4),
                       IconButton(
                         key: _moreKey,

@@ -25,6 +25,7 @@ import 'package:mornye/providers/media_kinds_wiring.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/runtime_profile_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
 import 'package:mornye/providers/theme_provider.dart';
 import 'package:mornye/services/notification_service.dart';
 import 'package:mornye/services/platform_bridge.dart';
@@ -779,6 +780,7 @@ class _EagerInitializationState extends ConsumerState<EagerInitialization>
   }
 
   void _initializeDeferredProviders() {
+    unawaited(ref.read(smartShuffleCoordinatorProvider).initialize());
     _downloadHistoryWarmupTimer = _scheduleProviderWarmup(
       const Duration(milliseconds: 400),
       () => ref.read(downloadHistoryProvider),

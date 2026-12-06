@@ -17,6 +17,7 @@ import 'package:mornye/providers/library_genres_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
 import 'package:mornye/screens/downloaded_album_screen.dart';
 import 'package:mornye/screens/library_artist_screen.dart';
 import 'package:mornye/screens/library_directory_screen.dart';
@@ -429,6 +430,21 @@ class _MornyeLibraryScreenState extends ConsumerState<MornyeLibraryScreen>
         ),
       ),
       // Plays files without adding them to the Library; not a section.
+      SliverPadding(
+        padding: padding.copyWith(bottom: 8),
+        sliver: SliverToBoxAdapter(
+          child: MornyeLibrarySectionRow(
+            index: 0,
+            icon: Icons.auto_awesome,
+            label: 'For You - AI Playlists',
+            edit: _edit,
+            editing: _editing,
+            editable: false,
+            onOpen: () =>
+                pushPage<void>(context, (_) => const ConnectedAiPlaylistsPage()),
+          ),
+        ),
+      ),
       SliverPadding(
         padding: padding.copyWith(bottom: 20),
         sliver: SliverToBoxAdapter(

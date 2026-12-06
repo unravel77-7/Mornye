@@ -1,9 +1,14 @@
+import 'dart:async' show unawaited;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
+import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
+import 'package:mornye/ui/smart_shuffle/smart_shuffle_widgets.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/material_expressive.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
@@ -226,6 +231,14 @@ class _PlayerQueueSheetState extends ConsumerState<PlayerQueueSheet> {
             ),
           ),
         ),
+        if (songs &&
+            ref.watch(smartShuffleModeProvider) == SmartShuffleMode.smartShuffle)
+          SmartShuffleVibeBar(
+            activeVibe: ref.watch(smartShuffleVibeProvider),
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            onSelectVibe: (vibe) =>
+                unawaited(ref.read(smartShuffleVibeProvider.notifier).toggle(vibe)),
+          ),
         if (queue.isEmpty)
           Expanded(
             child: Center(
@@ -375,19 +388,68 @@ class _PlayerQueueSheetState extends ConsumerState<PlayerQueueSheet> {
                                 : colorScheme.onSurfaceVariant,
                           ),
                         ),
-                        trailing: locked
-                            ? null
-                            : ReorderableDragStartListener(
-                                index: i,
-                                // 24dp glyph plus padding gives a 48dp drag target.
-                                child: Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: AppIcon(
-                                    Icons.drag_handle,
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
+                        trailing: Consumer(
+                          builder: (context, ref, _) {
+                            ref.watch(smartShuffleResolvingKeysProvider);
+                            final coordinator = ref.read(
+                              smartShuffleCoordinatorProvider,
+                            );
+                            final isSmartShuffle =
+                                item.extras?['smartShuffle'] == true;
+                            final accessory = isSmartShuffle
+                                ? SmartShuffleQueueAccessory(
+                                    isSmartSuggested: true,
+                                    reason: item
+                                        .extras?['smartShuffleReason']
+                                        ?.toString(),
+                                    isCached: coordinator.isMediaCached(item),
+                                    isBuffering: coordinator.isMediaResolving(
+                                      item,
+                                    ),
+                                    foregroundColor: isCurrent
+                                        ? colorScheme.onPrimaryContainer
+                                        : colorScheme.onSurfaceVariant,
+                                    badgeBackgroundColor: isCurrent
+                                        ? colorScheme.onPrimaryContainer
+                                              .withValues(alpha: 0.14)
+                                        : null,
+                                    onNotInterested: () {
+                                      unawaited(
+                                        ref
+                                            .read(
+                                              smartShuffleCoordinatorProvider,
+                                            )
+                                            .dismissMediaItem(item),
+                                      );
+                                      if (isCurrent) {
+                                        unawaited(controller.next());
+                                      } else {
+                                        controller.removeQueuedItem(item);
+                                      }
+                                    },
+                                  )
+                                : null;
+                            final dragHandle = locked
+                                ? null
+                                : ReorderableDragStartListener(
+                                    index: i,
+                                    // 24dp glyph plus padding gives a 48dp drag target.
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(12),
+                                      child: AppIcon(
+                                        Icons.drag_handle,
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  );
+                            if (accessory == null) return dragHandle ?? const SizedBox.shrink();
+                            if (dragHandle == null) return accessory;
+                            return Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [accessory, dragHandle],
+                            );
+                          },
+                        ),
                         onTap: () => controller.jumpTo(i),
                       ),
                     ),

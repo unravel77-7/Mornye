@@ -208,6 +208,12 @@ class _TrackItemWithStatus extends ConsumerWidget {
             ),
           )
         : false;
+    final candidateKey = candidateFromTrack(track).trackKey;
+    final isPlayNowBuffering = ref.watch(
+      smartShuffleResolvingKeysProvider.select(
+        (keys) => keys.contains(candidateKey),
+      ),
+    );
 
     double thumbWidth = 56;
     double thumbHeight = 56;
@@ -334,7 +340,16 @@ class _TrackItemWithStatus extends ConsumerWidget {
                       ],
                     ),
                   ),
-                  PreviewButton(track: track),
+                  if (isPlayNowBuffering)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10),
+                      child: SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  else
+                    PreviewButton(track: track),
                   TrackCollectionQuickActions(
                     track: track,
                     hasLocalPlaybackCandidate: isInHistory || isInLocalLibrary,
@@ -376,6 +391,13 @@ class _TrackItemWithStatus extends ConsumerWidget {
 
     if (!allowExistingDownload && (isInHistory || isInLocalLibrary)) {
       if (await playLocalIfAvailable(context, ref, track)) return;
+    }
+
+    if (ref.read(playerUiEnabledProvider) &&
+        !settings.allowQualityVariants) {
+      if (!context.mounted) return;
+      await playTrackNowViaTempCache(context, ref, track);
+      return;
     }
 
     if (!allowExistingDownload && isInLocalLibrary) {

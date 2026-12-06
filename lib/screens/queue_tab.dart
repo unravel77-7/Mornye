@@ -76,6 +76,7 @@ import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/providers/playback_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
 import 'package:mornye/services/music_player_service.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/services/album_completeness.dart';

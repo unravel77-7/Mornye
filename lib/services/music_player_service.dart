@@ -275,6 +275,25 @@ class MusicPlayerHandler extends BaseAudioHandler
   AudioServiceRepeatMode _repeatMode = AudioServiceRepeatMode.none;
   final Random _random = Random();
   final List<int> _playHistory = [];
+  int _smartShuffleAccruedMs = 0;
+  DateTime? _smartShufflePlayingSince;
+
+  void _updateSmartShuffleAudible(bool playing) {
+    if (playing) {
+      _smartShufflePlayingSince ??= DateTime.now();
+    } else if (_smartShufflePlayingSince case final startedAt?) {
+      _smartShuffleAccruedMs +=
+          DateTime.now().difference(startedAt).inMilliseconds;
+      _smartShufflePlayingSince = null;
+    }
+  }
+
+  int _takeSmartShuffleListenedMs() {
+    _updateSmartShuffleAudible(false);
+    final elapsed = _smartShuffleAccruedMs;
+    _smartShuffleAccruedMs = 0;
+    return elapsed;
+  }
 
   bool _pausedByInterruption = false;
   bool _interruptionActive = false;
@@ -535,12 +554,13 @@ class MusicPlayerHandler extends BaseAudioHandler
       final playing = mediaItem.value;
       final item = mediaKindOf(playing).isSong ? playing : null;
       final state = playbackState.value;
+      final audiblePlaying =
+          state.playing && state.processingState == AudioProcessingState.ready;
+      _updateSmartShuffleAudible(audiblePlaying);
       _runtime.personalization.updatePlayback(
         source: item?.extras?['source'] as String?,
         duration: item?.duration,
-        playing:
-            state.playing &&
-            state.processingState == AudioProcessingState.ready,
+        playing: audiblePlaying,
       );
       _dependencies.recorder.update(
         item == null
@@ -1648,6 +1668,25 @@ class MusicPlayerHandler extends BaseAudioHandler
     _prefetch.onPosition(position);
     _gapless.onPosition(position);
     unawaited(_autoplay.fill());
+    if (_index >= 0 && _index < _media.length) {
+      final current = _media[_index];
+      final duration = mediaItem.value?.id == current.id
+          ? (mediaItem.value?.duration ?? current.duration)
+          : current.duration;
+      _runtime.smartShuffle?.onPlaybackPosition(
+        current: current,
+        position: position,
+        duration: duration,
+        recent: [
+          for (final i in _playHistory)
+            if (i >= 0 && i < _media.length) _media[i],
+        ],
+        upcoming: _index + 1 < _media.length
+            ? _media.sublist(_index + 1)
+            : const <PlayableMedia>[],
+        onEnqueue: enqueueSmartShuffle,
+      );
+    }
     _checkChapterSleep(position);
     if (_restoringSession ||
         _player.state != PlaybackDeckState.playing ||
@@ -1896,6 +1935,15 @@ class MusicPlayerHandler extends BaseAudioHandler
       }
     }
     if (!media.isContentUri) {
+      if (media.source.startsWith('smart_shuffle:') ||
+          (media.smartShuffle && !await fileExists(media.source))) {
+        final smartResolved = await _runtime.smartShuffle
+            ?.resolvePlayableSourceForMedia(media);
+        if (smartResolved != null && smartResolved.isNotEmpty) {
+          return smartResolved;
+        }
+        return null;
+      }
       if (_runtime.arrivingFile(media.source) case final arriving?) {
         return arriving.url;
       }
@@ -2170,6 +2218,12 @@ class MusicPlayerHandler extends BaseAudioHandler
       );
     }
     _applyItemSpeed(media);
+    _runtime.smartShuffle?.onActiveTrackChanged(
+      media,
+      _index >= 0 && _index + 1 < _media.length
+          ? _media.sublist(_index + 1)
+          : const <PlayableMedia>[],
+    );
   }
 
   /// A song follows the app's speed, a station plays at 1, and an episode
@@ -2396,6 +2450,145 @@ class MusicPlayerHandler extends BaseAudioHandler
     unawaited(_persistSession(position: playbackState.value.position));
   }
 
+  /// Appends pre-verified Smart Shuffle tracks to the end of the queue without
+  /// modifying permanent library tables.
+  Future<void> enqueueSmartShuffle(List<PlayableMedia> items) async {
+    if (_disposed || items.isEmpty) return;
+    final existingSources = <String>{for (final item in _media) item.source};
+    final added = [
+      for (final item in items)
+        if (existingSources.add(item.source)) item,
+    ];
+    if (added.isEmpty) return;
+    final queued = [for (final item in added) _toMediaItem(item)];
+    _media.addAll(added);
+    _queueItems.addAll(queued);
+    _originalQueueOrder?.addAll(queued);
+    _markSessionQueueChanged();
+    queue.add(List<MediaItem>.unmodifiable(_queueItems));
+    _broadcastState();
+    unawaited(_persistSession(position: playbackState.value.position));
+  }
+
+  /// Current recent history and upcoming queue snapshots for Smart Shuffle.
+  ({List<PlayableMedia> recent, List<PlayableMedia> upcoming})
+  smartShuffleContextMedia() => (
+    recent: [
+      for (final i in _playHistory)
+        if (i >= 0 && i < _media.length) _media[i],
+    ],
+    upcoming: (_index >= 0 && _index + 1 < _media.length)
+        ? _media.sublist(_index + 1)
+        : const <PlayableMedia>[],
+  );
+
+  /// Replaces unplayed upcoming Smart Shuffle tracks (e.g. after live Vibe
+  /// Steering) without disrupting the active track or user-queued tracks.
+  Future<void> replaceUpcomingSmartShuffle(List<PlayableMedia> items) async {
+    if (_disposed) return;
+    final start = _index >= 0 ? _index + 1 : 0;
+    for (var i = _media.length - 1; i >= start; i--) {
+      if (_media[i].smartShuffle) {
+        final removedSource = _media[i].source;
+        _media.removeAt(i);
+        _queueItems.removeAt(i);
+        _originalQueueOrder?.removeWhere(
+          (entry) => entry.extras?['source'] == removedSource,
+        );
+      }
+    }
+    final existingSources = <String>{for (final item in _media) item.source};
+    final added = [
+      for (final item in items)
+        if (existingSources.add(item.source)) item,
+    ];
+    final queued = [for (final item in added) _toMediaItem(item)];
+    _media.addAll(added);
+    _queueItems.addAll(queued);
+    _originalQueueOrder?.addAll(queued);
+    _markSessionQueueChanged();
+    queue.add(List<MediaItem>.unmodifiable(_queueItems));
+    _broadcastState();
+    unawaited(_persistSession(position: playbackState.value.position));
+  }
+
+  int _smartShuffleBrokenHops = 0;
+
+  Future<bool> _skipBrokenSmartTrack(
+    PlayableMedia failedMedia,
+    int generation, {
+    bool startPaused = false,
+  }) async {
+    if (_disposed || !_isCurrentPlayRequest(generation, failedMedia)) {
+      return false;
+    }
+    _runtime.smartShuffle?.markMediaFailed(failedMedia);
+    final idx = _media.indexWhere((m) => identical(m, failedMedia));
+    if (idx >= 0) {
+      _media.removeAt(idx);
+      _queueItems.removeAt(idx);
+      _originalQueueOrder?.removeWhere(
+        (entry) => entry.extras?['source'] == failedMedia.source,
+      );
+      if (idx <= _index && _index > 0) {
+        _index--;
+      } else if (_index >= _media.length) {
+        _index = _media.length - 1;
+      }
+      _markSessionQueueChanged();
+      queue.add(List<MediaItem>.unmodifiable(_queueItems));
+    }
+
+    if (_smartShuffleBrokenHops >= 3) {
+      _smartShuffleBrokenHops = 0;
+      _broadcastState(loading: false);
+      return false;
+    }
+    _smartShuffleBrokenHops++;
+    try {
+      if (idx >= 0 && idx < _media.length) {
+        await _playIndex(
+          idx,
+          recordHistory: false,
+          startPaused: startPaused,
+        );
+        return true;
+      }
+      if (_runtime.smartShuffle case final smart?
+          when smart.isSmartShuffleActive) {
+        final additions = await smart.fillNextTracks(
+          current: failedMedia,
+          recent: [
+            for (final i in _playHistory)
+              if (i >= 0 && i < _media.length) _media[i],
+          ],
+          upcoming: const <PlayableMedia>[],
+        );
+        if (_disposed || generation != _playRequestGeneration) return true;
+        if (additions.isNotEmpty) {
+          await enqueueSmartShuffle(additions);
+          final target = (_index + 1).clamp(0, _media.length - 1);
+          await _playIndex(
+            target,
+            recordHistory: false,
+            startPaused: startPaused,
+          );
+          return true;
+        }
+      }
+    } finally {
+      _smartShuffleBrokenHops = 0;
+    }
+    _broadcastState(loading: false);
+    return false;
+  }
+
+  /// Re-evaluates built-in Library Autoplay (e.g., when Smart Shuffle turns on
+  /// or off).
+  void refreshAutoplayMode() {
+    _autoplay.updateMode();
+  }
+
   /// Queues a copy of [item], a queue entry found by identity, right after
   /// the current song, leaving the entry where it is (unless
   /// `queueNoDuplicates` moves it, as any Play next does). False when [item]
@@ -2533,11 +2726,20 @@ class MusicPlayerHandler extends BaseAudioHandler
     if (!_completing && leaving != null && mediaItem.value?.id == leaving.id) {
       _saveProgress(leaving, playbackState.value.position);
     }
-    _runtime.personalization.finish(
-      skipped:
-          userSkip &&
-          mediaItem.value?.extras?['source'] != _media[index].source,
-    );
+    final skippedTrack =
+        userSkip &&
+        mediaItem.value?.extras?['source'] != _media[index].source;
+    if (leaving != null && !_completing) {
+      _runtime.smartShuffle?.onTrackOutcome(
+        leaving,
+        completed: false,
+        skipped: skippedTrack,
+        listenedMs: _takeSmartShuffleListenedMs(),
+      );
+    } else {
+      _takeSmartShuffleListenedMs();
+    }
+    _runtime.personalization.finish(skipped: skippedTrack);
     _playbackAutomation.cancelPendingActions();
     // A normal track change supersedes a pending restore. A restored start
     // keeps it until the source is actually ready so a transient failure can
@@ -2864,6 +3066,9 @@ class MusicPlayerHandler extends BaseAudioHandler
       return;
     }
     if (resolved == null) {
+      if (media.smartShuffle && await _skipBrokenSmartTrack(media, generation, startPaused: startPaused)) {
+        return;
+      }
       if (await _failures.skipMissing(
         media,
         resolved,
@@ -3012,6 +3217,14 @@ class MusicPlayerHandler extends BaseAudioHandler
       if (cue != null) unawaited(_publishClipLength(media, generation));
     } catch (e, stackTrace) {
       if (!_isCurrentPlayRequest(generation, media)) return;
+      if (media.smartShuffle &&
+          await _skipBrokenSmartTrack(
+            media,
+            generation,
+            startPaused: startPaused,
+          )) {
+        return;
+      }
       if (await _failures.skipMissing(
         media,
         resolved,
@@ -3240,11 +3453,31 @@ class MusicPlayerHandler extends BaseAudioHandler
     if (_index == _media.length - 1 &&
         _repeatMode == AudioServiceRepeatMode.none) {
       final generation = _playRequestGeneration;
-      await _autoplay.fill();
-      if (_disposed ||
-          generation != _playRequestGeneration ||
-          _shouldIgnoreComplete) {
-        return;
+      if (_runtime.smartShuffle case final smart?
+          when smart.isSmartShuffleActive) {
+        final additions = await smart.fillNextTracks(
+          current: _media[_index],
+          recent: [
+            for (final i in _playHistory)
+              if (i >= 0 && i < _media.length) _media[i],
+          ],
+          upcoming: const <PlayableMedia>[],
+        );
+        if (_disposed ||
+            generation != _playRequestGeneration ||
+            _shouldIgnoreComplete) {
+          return;
+        }
+        if (additions.isNotEmpty) {
+          await enqueueSmartShuffle(additions);
+        }
+      } else {
+        await _autoplay.fill();
+        if (_disposed ||
+            generation != _playRequestGeneration ||
+            _shouldIgnoreComplete) {
+          return;
+        }
       }
     }
     if (_index >= 0 && _index < _media.length - 1) {
@@ -3284,6 +3517,14 @@ class MusicPlayerHandler extends BaseAudioHandler
 
     _completing = true;
     try {
+      if (_current case final finished?) {
+        _runtime.smartShuffle?.onTrackOutcome(
+          finished,
+          completed: true,
+          skipped: false,
+          listenedMs: _takeSmartShuffleListenedMs(),
+        );
+      }
       _runtime.personalization.finish();
       // An episode or audiobook file heard to its end counts as finished.
       _saveProgress(_current, Duration.zero, finished: true);
@@ -3573,6 +3814,7 @@ class MusicPlayerHandler extends BaseAudioHandler
     _markSessionQueueChanged();
     queue.add(List<MediaItem>.unmodifiable(_queueItems));
     _broadcastState();
+    _runtime.smartShuffle?.onPlayerShuffleModeChanged(shuffleMode);
     if (_media.isNotEmpty && _index >= 0) {
       unawaited(_persistSession(position: playbackState.value.position));
     }
@@ -3685,8 +3927,32 @@ class MusicPlayerHandler extends BaseAudioHandler
     }
     if (_index >= 0 && _index == _media.length - 1) {
       final generation = _playRequestGeneration;
-      await _autoplay.fill();
-      if (_disposed || generation != _playRequestGeneration) return;
+      if (_runtime.smartShuffle case final smart?
+          when smart.isSmartShuffleActive) {
+        _broadcastState(
+          playerState: playbackState.value.playing
+              ? PlaybackDeckState.playing
+              : PlaybackDeckState.paused,
+          loading: true,
+        );
+        final additions = await smart.fillNextTracks(
+          current: _media[_index],
+          recent: [
+            for (final i in _playHistory)
+              if (i >= 0 && i < _media.length) _media[i],
+          ],
+          upcoming: const <PlayableMedia>[],
+        );
+        if (_disposed || generation != _playRequestGeneration) return;
+        if (additions.isNotEmpty) {
+          await enqueueSmartShuffle(additions);
+        } else {
+          _broadcastState(loading: false);
+        }
+      } else {
+        await _autoplay.fill();
+        if (_disposed || generation != _playRequestGeneration) return;
+      }
     }
     if (_index < _media.length - 1) {
       await _playIndex(_index + 1, userSkip: true);
@@ -3716,6 +3982,9 @@ class MusicPlayerHandler extends BaseAudioHandler
     if (position > const Duration(seconds: 3)) {
       await _player.seek(Duration.zero);
       _broadcastPosition(Duration.zero, force: true);
+      if (_current case final current?) {
+        _runtime.smartShuffle?.onTrackReplayed(current);
+      }
       _runtime.personalization.replayed();
       return;
     }

@@ -25,7 +25,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 final _log = AppLogger('HomeRecommendations');
 
-const _cacheKey = 'home_recommendations_v1';
+const _cacheKey = 'home_recommendations_v2';
 
 /// How many songs of each kind recommendations start from.
 const _seedsPerKind = 15;

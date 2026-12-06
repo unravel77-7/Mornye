@@ -1,0 +1,1359 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:mornye/models/download_result.dart';
+import 'package:mornye/models/extension.dart';
+import 'package:mornye/models/ffmpeg_models.dart';
+import 'package:mornye/models/track.dart';
+import 'package:mornye/services/download_request_payload.dart';
+import 'package:mornye/services/ffmpeg_decryption.dart';
+import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/library_search.dart';
+import 'package:mornye/services/network_storage_service.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/smart_shuffle/cache/temp_track_cache.dart';
+import 'package:mornye/services/smart_shuffle/models/smart_shuffle_interfaces.dart';
+import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
+import 'package:mornye/services/smart_shuffle/smart_shuffle_debug_log.dart';
+import 'package:mornye/utils/artist_utils.dart';
+import 'package:mornye/utils/file_access.dart';
+import 'package:mornye/utils/int_utils.dart';
+import 'package:mornye/utils/logger.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+final AppLogger _log = AppLogger('MornyeTrackResolver');
+
+typedef LibrarySearchFn =
+    Future<List<LibrarySearchHit>> Function({
+      required String query,
+      required LibrarySearchKind kind,
+      required bool includeLocal,
+      int limit,
+      int offset,
+    });
+
+typedef LibraryQueuePageFn =
+    Future<List<Map<String, dynamic>>> Function(QueueLibraryDbQuery request);
+
+typedef LibraryByIdsFn =
+    Future<List<Map<String, dynamic>>> Function(List<String> ids);
+
+typedef HistoryByIdsFn =
+    Future<Map<String, Map<String, dynamic>>> Function(Iterable<String> ids);
+
+typedef FileExistsFn = Future<bool> Function(String? path);
+
+typedef NetworkConnectionsFn = Future<List<NetworkConnection>> Function();
+
+typedef NetworkReachableFn = Future<bool> Function(String source);
+
+typedef SearchSubsonicFn =
+    Future<List<NetworkEntry>> Function(
+      NetworkConnection connection,
+      String query,
+    );
+
+typedef InstalledExtensionsFn =
+    Future<List<Map<String, dynamic>>> Function();
+
+typedef SearchMetadataProvidersFn =
+    Future<List<Map<String, dynamic>>> Function(
+      String query, {
+      int limit,
+      bool includeExtensions,
+    });
+
+typedef CustomSearchExtensionFn =
+    Future<List<Map<String, dynamic>>> Function(
+      String extensionId,
+      String query, {
+      Map<String, dynamic>? options,
+      bool cancelPrevious,
+    });
+
+typedef RelatedTracksExtensionFn =
+    Future<List<Map<String, dynamic>>> Function(
+      String extensionId,
+      List<Map<String, dynamic>> seeds, {
+      int limit,
+    });
+
+typedef DownloadByStrategyFn =
+    Future<Map<String, dynamic>> Function({
+      required DownloadRequestPayload payload,
+      bool? useExtensions,
+      bool? useFallback,
+    });
+
+typedef AcquireDownloadDirFn = Future<String> Function(String path);
+
+typedef ReleaseDownloadDirFn = Future<void> Function(String token);
+
+typedef ClearDownloadProgressFn = Future<void> Function(String itemId);
+
+typedef DecryptStagedDownloadFn =
+    Future<String?> Function({
+      required String inputPath,
+      required DownloadDecryptionDescriptor descriptor,
+      bool deleteOriginal,
+    });
+
+/// Concrete [MornyeTrackResolverBridge] connecting Smart Shuffle to:
+/// 1. Local & downloaded library ([LibraryDatabase] / [HistoryDatabase]),
+/// 2. Reachable network storage / Subsonic ([NetworkStorageService]),
+/// 3. Installed enabled extensions ([PlatformBridge]) staged into [TempTrackCache]
+///    without polluting permanent library or download history.
+class MornyeTrackResolver implements MornyeTrackResolverBridge {
+  MornyeTrackResolver({
+    LibrarySearchFn? searchLibrary,
+    LibraryQueuePageFn? getQueueTrackPage,
+    LibraryByIdsFn? getLibraryByIds,
+    HistoryByIdsFn? getHistoryByIds,
+    FileExistsFn? fileExistsChecker,
+    NetworkConnectionsFn? getNetworkConnections,
+    NetworkReachableFn? isNetworkReachable,
+    SearchSubsonicFn? searchSubsonic,
+    InstalledExtensionsFn? getInstalledExtensions,
+    SearchMetadataProvidersFn? searchMetadataProviders,
+    CustomSearchExtensionFn? customSearchExtension,
+    RelatedTracksExtensionFn? getExtensionRelatedTracks,
+    DownloadByStrategyFn? downloadByStrategy,
+    AcquireDownloadDirFn? acquireDownloadDirectory,
+    ReleaseDownloadDirFn? releaseDownloadDirectory,
+    ClearDownloadProgressFn? clearItemProgress,
+    DecryptStagedDownloadFn? decryptDownload,
+    Future<Directory> Function()? temporaryDirectory,
+  }) : _searchLibrary = searchLibrary ?? _defaultSearchLibrary,
+       _getQueueTrackPage =
+           getQueueTrackPage ?? LibraryDatabase.instance.getQueueTrackPage,
+       _getLibraryByIds = getLibraryByIds ?? LibraryDatabase.instance.getByIds,
+       _getHistoryByIds = getHistoryByIds ?? HistoryDatabase.instance.getByIds,
+       _fileExists = fileExistsChecker ?? fileExists,
+       _getNetworkConnections =
+           getNetworkConnections ?? NetworkStorageService.instance.connections,
+       _isNetworkReachable =
+           isNetworkReachable ?? NetworkStorageService.instance.reachable,
+       _searchSubsonic = searchSubsonic ?? _defaultSearchSubsonic,
+       _getInstalledExtensions =
+           getInstalledExtensions ?? PlatformBridge.getInstalledExtensions,
+       _searchMetadataProviders =
+           searchMetadataProviders ??
+           PlatformBridge.searchTracksWithMetadataProviders,
+       _customSearchExtension =
+           customSearchExtension ?? PlatformBridge.customSearchWithExtension,
+       _getExtensionRelatedTracks =
+           getExtensionRelatedTracks ??
+           PlatformBridge.getExtensionRelatedTracks,
+       _downloadByStrategy =
+           downloadByStrategy ?? PlatformBridge.downloadByStrategy,
+       _acquireDownloadDirectory =
+           acquireDownloadDirectory ?? PlatformBridge.acquireDownloadDirectory,
+       _releaseDownloadDirectory =
+           releaseDownloadDirectory ?? PlatformBridge.releaseDownloadDirectory,
+       _clearItemProgress =
+           clearItemProgress ?? PlatformBridge.clearItemProgress,
+       _decryptDownload = decryptDownload ?? _defaultDecryptDownload,
+       _temporaryDirectory = temporaryDirectory ?? getTemporaryDirectory;
+
+  static final MornyeTrackResolver instance = MornyeTrackResolver();
+
+  static const Duration _remoteTimeout = Duration(seconds: 12);
+  static const Duration _downloadTimeout = Duration(seconds: 90);
+  static const Set<String> _directAudioExtensions = <String>{
+    '.flac',
+    '.mp3',
+    '.m4a',
+    '.mp4',
+    '.aac',
+    '.ogg',
+    '.opus',
+    '.wav',
+    '.aiff',
+    '.alac',
+  };
+
+  final LibrarySearchFn _searchLibrary;
+  final LibraryQueuePageFn _getQueueTrackPage;
+  final LibraryByIdsFn _getLibraryByIds;
+  final HistoryByIdsFn _getHistoryByIds;
+  final FileExistsFn _fileExists;
+  final NetworkConnectionsFn _getNetworkConnections;
+  final NetworkReachableFn _isNetworkReachable;
+  final SearchSubsonicFn _searchSubsonic;
+  final InstalledExtensionsFn _getInstalledExtensions;
+  final SearchMetadataProvidersFn _searchMetadataProviders;
+  final CustomSearchExtensionFn _customSearchExtension;
+  final RelatedTracksExtensionFn _getExtensionRelatedTracks;
+  final DownloadByStrategyFn _downloadByStrategy;
+  final AcquireDownloadDirFn _acquireDownloadDirectory;
+  final ReleaseDownloadDirFn _releaseDownloadDirectory;
+  final ClearDownloadProgressFn _clearItemProgress;
+  final DecryptStagedDownloadFn _decryptDownload;
+  final Future<Directory> Function() _temporaryDirectory;
+
+  final Map<String, Future<String?>> _inFlightResolutions =
+      <String, Future<String?>>{};
+  final Map<String, Future<void>> _inFlightPrefetches =
+      <String, Future<void>>{};
+  int _attemptSerial = 0;
+
+  static Future<List<LibrarySearchHit>> _defaultSearchLibrary({
+    required String query,
+    required LibrarySearchKind kind,
+    required bool includeLocal,
+    int limit = 40,
+    int offset = 0,
+  }) {
+    return LibraryDatabase.instance.searchLibrary(
+      query: query,
+      kind: kind,
+      includeLocal: includeLocal,
+      limit: limit,
+      offset: offset,
+    );
+  }
+
+  static Future<List<NetworkEntry>> _defaultSearchSubsonic(
+    NetworkConnection connection,
+    String query,
+  ) {
+    return NetworkStorageService.instance.searchSubsonic(connection, query);
+  }
+
+  static Future<String?> _defaultDecryptDownload({
+    required String inputPath,
+    required DownloadDecryptionDescriptor descriptor,
+    bool deleteOriginal = true,
+  }) {
+    return FFmpegDecryption.decrypt(
+      inputPath: inputPath,
+      descriptor: descriptor,
+      deleteOriginal: deleteOriginal,
+    );
+  }
+
+  @override
+  Future<List<SmartShuffleCandidate>> queryLocalLibrary({
+    String? query,
+    String? artist,
+    String? genre,
+    int limit = 40,
+    int offset = 0,
+  }) async {
+    if (limit <= 0) return const <SmartShuffleCandidate>[];
+
+    final trimmedQuery = query?.trim() ?? '';
+    final trimmedArtist = artist?.trim() ?? '';
+    final trimmedGenre = genre?.trim() ?? '';
+
+    try {
+      if (trimmedQuery.isNotEmpty && trimmedGenre.isEmpty) {
+        return await _queryViaSearchLibrary(
+          query: trimmedQuery,
+          artistFilter: trimmedArtist,
+          limit: limit,
+          offset: offset,
+        );
+      }
+      return await _queryViaQueueStore(
+        query: trimmedQuery,
+        artist: trimmedArtist,
+        genre: trimmedGenre,
+        limit: limit,
+        offset: offset,
+      );
+    } catch (error) {
+      _log.w('Local library query failed: $error');
+      return const <SmartShuffleCandidate>[];
+    }
+  }
+
+  Future<List<SmartShuffleCandidate>> _queryViaSearchLibrary({
+    required String query,
+    required String artistFilter,
+    required int limit,
+    required int offset,
+  }) async {
+    final hits = await _searchLibrary(
+      query: query,
+      kind: LibrarySearchKind.songs,
+      includeLocal: true,
+      limit: limit,
+      offset: offset,
+    );
+    if (hits.isEmpty) return const <SmartShuffleCandidate>[];
+
+    final localIds = <String>[
+      for (final hit in hits)
+        if (hit.source == 'local') hit.id,
+    ];
+    final downloadedIds = <String>[
+      for (final hit in hits)
+        if (hit.source == 'downloaded') hit.id,
+    ];
+
+    final localRows = <String, Map<String, dynamic>>{};
+    final historyRows = <String, Map<String, dynamic>>{};
+    try {
+      if (localIds.isNotEmpty) {
+        for (final row in await _getLibraryByIds(localIds)) {
+          final id = row['id']?.toString() ?? '';
+          if (id.isNotEmpty) localRows[id] = row;
+        }
+      }
+      if (downloadedIds.isNotEmpty) {
+        historyRows.addAll(await _getHistoryByIds(downloadedIds));
+      }
+    } catch (error) {
+      _log.d('Library row hydration skipped: $error');
+    }
+
+    final results = <SmartShuffleCandidate>[];
+    final normalizedArtistFilter = _normalizeText(artistFilter);
+    for (final hit in hits) {
+      final path = hit.samplePath.trim();
+      if (path.isEmpty || path.startsWith('network://')) continue;
+      if (!await _fileExists(path)) continue;
+
+      final isDownloaded = hit.source == 'downloaded';
+      final row = isDownloaded ? historyRows[hit.id] : localRows[hit.id];
+      final resolvedArtist =
+          (row?['artistName']?.toString() ?? '').trim().isNotEmpty
+          ? row!['artistName'].toString().trim()
+          : hit.artist;
+      if (normalizedArtistFilter.isNotEmpty &&
+          !_normalizeText(resolvedArtist).contains(normalizedArtistFilter)) {
+        continue;
+      }
+
+      final durationSec = (row?['duration'] as num?)?.toInt() ?? 0;
+      results.add(
+        SmartShuffleCandidate(
+          id: hit.id,
+          title: (row?['trackName']?.toString() ?? '').trim().isNotEmpty
+              ? row!['trackName'].toString().trim()
+              : hit.title,
+          artist: resolvedArtist,
+          album: row?['albumName']?.toString() ?? '',
+          genre: _nonEmptyOrNull(row?['genre']?.toString()),
+          isrc: _nonEmptyOrNull(row?['isrc']?.toString()),
+          durationMs: durationSec > 0 ? durationSec * 1000 : null,
+          coverUrl: _nonEmptyOrNull(
+            row?['coverPath']?.toString() ??
+                row?['coverUrl']?.toString() ??
+                hit.cover,
+          ),
+          source: path,
+          origin: isDownloaded
+              ? CandidateOrigin.downloadHistory
+              : CandidateOrigin.localLibrary,
+          cachedLocalPath: path,
+        ),
+      );
+    }
+    return results;
+  }
+
+  Future<List<SmartShuffleCandidate>> _queryViaQueueStore({
+    required String query,
+    required String artist,
+    required String genre,
+    required int limit,
+    required int offset,
+  }) async {
+    final rows = await _getQueueTrackPage(
+      QueueLibraryDbQuery(
+        searchQuery: query.isEmpty ? null : query,
+        creditedArtist: artist.isEmpty ? null : artist,
+        genreTags: genre.isEmpty ? null : <String>[genre.toLowerCase()],
+        limit: limit,
+        offset: offset,
+        includeLocal: true,
+        excludeNetwork: true,
+      ),
+    );
+    final results = <SmartShuffleCandidate>[];
+    for (final row in rows) {
+      final sourceKind = row['source']?.toString() ?? '';
+      final rawItem = row['item'];
+      if (rawItem is! Map) continue;
+      final item = rawItem.cast<String, dynamic>();
+      final filePath = item['filePath']?.toString().trim() ?? '';
+      if (filePath.isEmpty || filePath.startsWith('network://')) continue;
+      if (!await _fileExists(filePath)) continue;
+
+      final durationSec = (item['duration'] as num?)?.toInt() ?? 0;
+      final isDownloaded = sourceKind == 'downloaded';
+      results.add(
+        SmartShuffleCandidate(
+          id: item['id']?.toString() ?? filePath,
+          title: item['trackName']?.toString() ?? '',
+          artist: item['artistName']?.toString() ?? '',
+          album: item['albumName']?.toString() ?? '',
+          genre: _nonEmptyOrNull(item['genre']?.toString()),
+          isrc: _nonEmptyOrNull(item['isrc']?.toString()),
+          durationMs: durationSec > 0 ? durationSec * 1000 : null,
+          coverUrl: _nonEmptyOrNull(
+            item['coverPath']?.toString() ?? item['coverUrl']?.toString(),
+          ),
+          source: filePath,
+          origin: isDownloaded
+              ? CandidateOrigin.downloadHistory
+              : CandidateOrigin.localLibrary,
+          cachedLocalPath: filePath,
+        ),
+      );
+    }
+    return results;
+  }
+
+  @override
+  Future<List<SmartShuffleCandidate>> queryNetworkServers({
+    required String query,
+    int limit = 25,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty || limit <= 0) return const <SmartShuffleCandidate>[];
+
+    final results = <SmartShuffleCandidate>[];
+    final seenKeys = <String>{};
+
+    // 1. Live Subsonic server search across active/reachable connections.
+    try {
+      final connections = await _getNetworkConnections();
+      for (final connection in connections) {
+        if (results.length >= limit) break;
+        if (connection.protocol != NetworkProtocol.subsonic) continue;
+        final rootSource = NetworkStorageService.source(connection.id, '');
+        if (!await _isNetworkReachable(rootSource)) continue;
+
+        try {
+          final entries = await _searchSubsonic(
+            connection,
+            trimmed,
+          ).timeout(_remoteTimeout);
+          for (final entry in entries) {
+            if (results.length >= limit) break;
+            final song = entry.song;
+            if (!entry.audio || song == null) continue;
+            final networkSource = NetworkStorageService.source(
+              connection.id,
+              entry.path,
+            );
+            if (!seenKeys.add(networkSource)) continue;
+
+            final durationMs = extractDurationMs(song.data);
+            final genre = _nonEmptyOrNull(song.metadata['genre']?.toString());
+            final isrc = _nonEmptyOrNull(song.metadata['isrc']?.toString());
+            final coverPath = song.coverPath;
+            results.add(
+              SmartShuffleCandidate(
+                id: 'subsonic:${connection.id}:${song.id}',
+                title: song.title,
+                artist: song.artist,
+                album: song.album,
+                genre: genre,
+                isrc: isrc,
+                durationMs: durationMs > 0 ? durationMs : null,
+                coverUrl: coverPath != null
+                    ? NetworkStorageService.source(connection.id, coverPath)
+                    : null,
+                source: networkSource,
+                origin: CandidateOrigin.networkServer,
+                providerTrackId: song.id,
+                extra: <String, dynamic>{
+                  'connectionId': connection.id,
+                  'protocol': connection.protocol.name,
+                  if (entry.size != null) 'sizeBytes': entry.size,
+                },
+              ),
+            );
+          }
+        } catch (error) {
+          _log.w('Subsonic search failed on ${connection.id}: $error');
+        }
+      }
+    } catch (error) {
+      _log.w('Failed to query network connections: $error');
+    }
+
+    // 2. Scanned network:// tracks (SMB/WebDAV/HTTP/Subsonic) in LibraryDatabase.
+    if (results.length < limit) {
+      try {
+        final hits = await _searchLibrary(
+          query: trimmed,
+          kind: LibrarySearchKind.songs,
+          includeLocal: true,
+          limit: limit,
+          offset: 0,
+        );
+        for (final hit in hits) {
+          if (results.length >= limit) break;
+          final path = hit.samplePath.trim();
+          if (!path.startsWith('network://')) continue;
+          if (!seenKeys.add(path)) continue;
+          if (!await _isNetworkReachable(path)) continue;
+          results.add(
+            SmartShuffleCandidate(
+              id: hit.id,
+              title: hit.title,
+              artist: hit.artist,
+              coverUrl: _nonEmptyOrNull(hit.cover),
+              source: path,
+              origin: CandidateOrigin.networkServer,
+            ),
+          );
+        }
+      } catch (error) {
+        _log.d('Network library search fallback failed: $error');
+      }
+    }
+
+    return results;
+  }
+
+  @override
+  Future<List<SmartShuffleCandidate>> searchExtensions({
+    required String query,
+    int limit = 20,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty || limit <= 0) return const <SmartShuffleCandidate>[];
+
+    final enabledExtensions = await _loadEnabledExtensions();
+    if (enabledExtensions.isEmpty) return const <SmartShuffleCandidate>[];
+
+    final results = <SmartShuffleCandidate>[];
+    final seen = <String>{};
+
+    void appendRawMaps(
+      List<Map<String, dynamic>> rawMaps, {
+      String? defaultExtId,
+    }) {
+      for (final raw in rawMaps) {
+        if (results.length >= limit) break;
+        final candidate = _candidateFromBackendMap(
+          raw,
+          defaultExtensionId: defaultExtId,
+        );
+        if (candidate == null) continue;
+        final dedupKey = _candidateDedupKey(candidate);
+        if (!seen.add(dedupKey)) continue;
+        results.add(candidate);
+      }
+    }
+
+    try {
+      final metadataHits = await _searchMetadataProviders(
+        trimmed,
+        limit: limit,
+        includeExtensions: true,
+      ).timeout(_remoteTimeout);
+      appendRawMaps(metadataHits);
+    } catch (error) {
+      _log.w('Metadata provider search failed: $error');
+    }
+
+    if (results.length < limit) {
+      final customSearchExts = enabledExtensions
+          .where((ext) => ext.hasCustomSearch)
+          .toList(growable: false);
+      if (customSearchExts.isNotEmpty) {
+        final perExt = await Future.wait(
+          customSearchExts.map((ext) async {
+            final filter = ext.searchBehavior?.filterIdForKind('track');
+            try {
+              final hits = await _customSearchExtension(
+                ext.id,
+                trimmed,
+                options: <String, dynamic>{
+                  'limit': limit,
+                  'filter': ?filter,
+                },
+                cancelPrevious: false,
+              ).timeout(_remoteTimeout);
+              return (extId: ext.id, hits: hits);
+            } catch (error) {
+              _log.w('Custom extension search failed (${ext.id}): $error');
+              return (extId: ext.id, hits: const <Map<String, dynamic>>[]);
+            }
+          }),
+        );
+        for (final batch in perExt) {
+          if (results.length >= limit) break;
+          appendRawMaps(batch.hits, defaultExtId: batch.extId);
+        }
+      }
+    }
+
+    return results;
+  }
+
+  @override
+  Future<List<SmartShuffleCandidate>> getRelatedFromExtensions({
+    required List<SmartShuffleCandidate> seeds,
+    int limit = 25,
+  }) async {
+    if (seeds.isEmpty || limit <= 0) return const <SmartShuffleCandidate>[];
+
+    final enabledExtensions = await _loadEnabledExtensions();
+    final relatedExtensions = enabledExtensions
+        .where((ext) => ext.hasRelatedTracks)
+        .toList(growable: false);
+    if (relatedExtensions.isEmpty) return const <SmartShuffleCandidate>[];
+
+    final seedMaps = seeds
+        .take(5)
+        .map(
+          (seed) => <String, dynamic>{
+            'id': (seed.providerTrackId?.isNotEmpty == true)
+                ? seed.providerTrackId
+                : seed.id,
+            'name': seed.title,
+            'artists': seed.artist,
+            'album_name': seed.album,
+            if (seed.isrc != null && seed.isrc!.isNotEmpty) 'isrc': seed.isrc,
+            if (seed.durationMs != null && seed.durationMs! > 0)
+              'duration_ms': seed.durationMs,
+            if ((seed.extensionId ?? '').isNotEmpty)
+              'provider_id': seed.extensionId,
+          },
+        )
+        .toList(growable: false);
+
+    final seedDedupKeys = <String>{
+      for (final seed in seeds) _candidateDedupKey(seed),
+    };
+    final results = <SmartShuffleCandidate>[];
+    final seen = <String>{...seedDedupKeys};
+
+    for (final ext in relatedExtensions) {
+      if (results.length >= limit) break;
+      try {
+        final rawTracks = await _getExtensionRelatedTracks(
+          ext.id,
+          seedMaps,
+          limit: limit,
+        ).timeout(_remoteTimeout);
+        for (final raw in rawTracks) {
+          if (results.length >= limit) break;
+          final candidate = _candidateFromBackendMap(
+            raw,
+            defaultExtensionId: ext.id,
+          );
+          if (candidate == null) continue;
+          if (!seen.add(_candidateDedupKey(candidate))) continue;
+          results.add(candidate);
+        }
+      } catch (error) {
+        _log.w('getExtensionRelatedTracks failed (${ext.id}): $error');
+      }
+    }
+
+    return results;
+  }
+
+  @override
+  Future<String?> resolvePlayableSource({
+    required SmartShuffleCandidate candidate,
+    required TempTrackCacheInterface cache,
+    required SmartShuffleConfig config,
+  }) async {
+    final key = candidate.trackKey;
+    final inFlight = _inFlightResolutions[key];
+    if (inFlight != null) return inFlight;
+
+    final future = _resolvePlayableSourceInternal(
+      candidate: candidate,
+      cache: cache,
+      config: config,
+    );
+    _inFlightResolutions[key] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightResolutions[key], future)) {
+        _inFlightResolutions.remove(key);
+      }
+    }
+  }
+
+  @override
+  Future<void> prefetchCandidate({
+    required SmartShuffleCandidate candidate,
+    required TempTrackCacheInterface cache,
+    required SmartShuffleConfig config,
+  }) async {
+    final key = candidate.trackKey;
+    final existing = _inFlightPrefetches[key];
+    if (existing != null) return existing;
+
+    final future = () async {
+      try {
+        await resolvePlayableSource(
+          candidate: candidate,
+          cache: cache,
+          config: config,
+        );
+      } catch (error) {
+        _log.w('Prefetch failed for ${candidate.title}: $error');
+      }
+    }();
+    _inFlightPrefetches[key] = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_inFlightPrefetches[key], future)) {
+        _inFlightPrefetches.remove(key);
+      }
+    }
+  }
+
+  Future<String?> _resolvePlayableSourceInternal({
+    required SmartShuffleCandidate candidate,
+    required TempTrackCacheInterface cache,
+    required SmartShuffleConfig config,
+  }) async {
+    // 0. Existing verified local file path on candidate.
+    final cachedLocal = candidate.cachedLocalPath?.trim() ?? '';
+    if (cachedLocal.isNotEmpty &&
+        !cachedLocal.startsWith('network://') &&
+        await _fileExists(cachedLocal)) {
+      return cachedLocal;
+    }
+    if ((candidate.origin == CandidateOrigin.localLibrary ||
+            candidate.origin == CandidateOrigin.downloadHistory) &&
+        candidate.source.isNotEmpty &&
+        !candidate.source.startsWith('network://') &&
+        await _fileExists(candidate.source)) {
+      return candidate.source;
+    }
+
+    // 1. Existing rolling temp cache hit.
+    final tempHit = await cache.getCachedPath(candidate.trackKey);
+    if (tempHit != null) return tempHit;
+    if (candidate.id.isNotEmpty && candidate.id != candidate.trackKey) {
+      final idHit = await cache.getCachedPath(candidate.id);
+      if (idHit != null) return idHit;
+    }
+
+    // 2. Check LibraryDatabase (local scanned + download history) first.
+    final searchQuery = '${candidate.title} ${candidate.artist}'.trim();
+    if (searchQuery.isNotEmpty) {
+      final localHits = await queryLocalLibrary(query: searchQuery, limit: 12);
+      final bestLocal = _bestMatch(candidate, localHits);
+      if (bestLocal != null) {
+        final path = bestLocal.cachedLocalPath ?? bestLocal.source;
+        if (path.isNotEmpty && await _fileExists(path)) {
+          return path;
+        }
+      }
+    }
+
+    // 3. Check NetworkStorageService / Subsonic if online & reachable.
+    if (await _isDeviceOffline()) {
+      SmartShuffleDebugLog.instance.log(
+        'Resolver',
+        'Offline mode - skipping remote lookup for "${candidate.title}"',
+      );
+      return null;
+    }
+
+    if (candidate.source.startsWith('network://')) {
+      try {
+        if (await _isNetworkReachable(candidate.source)) {
+          return await cache.cacheTrack(
+            trackKey: candidate.trackKey,
+            sourcePathOrUrl: candidate.source,
+            fileExtension: _extractExtension(candidate.source),
+          );
+        }
+      } catch (error) {
+        _log.w('Network source cache failed (${candidate.source}): $error');
+      }
+    } else if (config.allowRemoteDiscovery && searchQuery.isNotEmpty) {
+      final netHits = await queryNetworkServers(query: searchQuery, limit: 12);
+      final bestNet = _bestMatch(candidate, netHits);
+      if (bestNet != null) {
+        try {
+          final existingNetCache = await cache.getCachedPath(bestNet.source);
+          if (existingNetCache != null) return existingNetCache;
+          if (await _isNetworkReachable(bestNet.source)) {
+            return await cache.cacheTrack(
+              trackKey: candidate.trackKey,
+              sourcePathOrUrl: bestNet.source,
+              fileExtension: _extractExtension(bestNet.source),
+            );
+          }
+        } catch (error) {
+          _log.w('Network server match cache failed (${bestNet.source}): $error');
+        }
+      }
+    }
+
+    // 4. Remote extensions (search + downloadByStrategy into staging -> cache).
+    if (!config.allowRemoteDiscovery) return null;
+
+    if (_isDirectAudioUrl(candidate.source) &&
+        candidate.extra['is_preview'] != true) {
+      try {
+        return await cache.cacheTrack(
+          trackKey: candidate.trackKey,
+          sourcePathOrUrl: candidate.source,
+          fileExtension: _extractExtension(candidate.source),
+        );
+      } catch (error) {
+        _log.w('Direct audio URL cache failed (${candidate.source}): $error');
+      }
+    }
+
+    return _resolveViaExtensions(
+      candidate: candidate,
+      cache: cache,
+      config: config,
+      searchQuery: searchQuery,
+    );
+  }
+
+  Future<bool> _isDeviceOffline() async {
+    try {
+      final results = await Connectivity().checkConnectivity().timeout(
+        const Duration(seconds: 2),
+      );
+      return results.isNotEmpty &&
+          results.every((r) => r == ConnectivityResult.none);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String> _resolvePreferredQuality(SmartShuffleConfig config) async {
+    try {
+      final results = await Connectivity().checkConnectivity().timeout(
+        const Duration(seconds: 2),
+      );
+      if (results.contains(ConnectivityResult.wifi) ||
+          results.contains(ConnectivityResult.ethernet)) {
+        return config.wifiQuality;
+      }
+      if (results.contains(ConnectivityResult.mobile)) {
+        return config.mobileQuality;
+      }
+    } catch (_) {}
+    return config.wifiQuality;
+  }
+
+  Future<String?> _resolveViaExtensions({
+    required SmartShuffleCandidate candidate,
+    required TempTrackCacheInterface cache,
+    required SmartShuffleConfig config,
+    required String searchQuery,
+  }) async {
+    final enabledExtensions = await _loadEnabledExtensions();
+    final downloadExtensions = enabledExtensions
+        .where((ext) => ext.enabled && ext.hasDownloadProvider)
+        .toList(growable: false);
+    if (downloadExtensions.isEmpty) {
+      return null;
+    }
+
+    var resolved = candidate;
+    final candidateExtId = candidate.extensionId?.trim() ?? '';
+    final hasKnownProviderTrack =
+        candidateExtId.isNotEmpty &&
+        enabledExtensions.any((ext) => ext.id == candidateExtId) &&
+        ((candidate.providerTrackId?.isNotEmpty == true) ||
+            (candidate.isrc?.isNotEmpty == true));
+
+    if (!hasKnownProviderTrack && searchQuery.isNotEmpty) {
+      final extHits = await searchExtensions(query: searchQuery, limit: 12);
+      final matched = _bestMatch(candidate, extHits);
+      if (matched == null) {
+        SmartShuffleDebugLog.instance.log(
+          'Resolver',
+          'Rejected search mismatch for "${candidate.title}" - ${candidate.artist}',
+        );
+        return null;
+      }
+      resolved = matched.copyWith(
+        id: candidate.id,
+        source: candidate.source,
+        isrc: matched.isrc ?? candidate.isrc,
+        durationMs: matched.durationMs ?? candidate.durationMs,
+        coverUrl: matched.coverUrl ?? candidate.coverUrl,
+        extra: <String, dynamic>{...candidate.extra, ...matched.extra},
+      );
+    }
+
+    final preferredId = config.preferredProvider.trim();
+    final resolvedExtId = resolved.extensionId?.trim() ?? '';
+    final orderedExtensions = <Extension>[
+      if (preferredId.isNotEmpty)
+        ...downloadExtensions.where((ext) => ext.id == preferredId),
+      ...downloadExtensions.where(
+        (ext) => ext.id == resolvedExtId && ext.id != preferredId,
+      ),
+      ...downloadExtensions.where(
+        (ext) => ext.id != resolvedExtId && ext.id != preferredId,
+      ),
+    ];
+
+    final desiredQuality = await _resolvePreferredQuality(config);
+    final attemptPlan = _buildAttemptPlan(
+      extensions: orderedExtensions,
+      desiredQuality: desiredQuality,
+    );
+    if (attemptPlan.isEmpty) return null;
+
+    final stagingRoot = await _resolveStagingDirectory(cache);
+    final sourceProvider =
+        (resolvedExtId.isNotEmpty &&
+            enabledExtensions.any((ext) => ext.id == resolvedExtId))
+        ? resolvedExtId
+        : '';
+    final deezerId =
+        _nonEmptyOrNull(resolved.extra['deezer_id']?.toString()) ??
+        (resolved.id.startsWith('deezer:')
+            ? resolved.id.substring('deezer:'.length)
+            : '');
+    final rawMatchedId =
+        _nonEmptyOrNull(resolved.extra['raw_id']?.toString()) ?? '';
+    final spotifyId =
+        _nonEmptyOrNull(resolved.extra['spotify_id']?.toString()) ??
+        (!rawMatchedId.startsWith('qobuz:') &&
+                !rawMatchedId.startsWith('tidal:') &&
+                !rawMatchedId.startsWith('deezer:')
+            ? rawMatchedId
+            : '');
+
+    for (final attempt in attemptPlan.take(4)) {
+      final downloadService = attempt.extension.id;
+      final attemptId = ++_attemptSerial;
+      final attemptDir = Directory(
+        p.join(
+          stagingRoot.path,
+          'attempt_${DateTime.now().microsecondsSinceEpoch}_$attemptId',
+        ),
+      );
+      final itemId =
+          'smart_shuffle_${DateTime.now().microsecondsSinceEpoch}_$attemptId';
+      var dirScopeToken = '';
+
+      try {
+        await attemptDir.create(recursive: true);
+        dirScopeToken = await _acquireDownloadDirectory(attemptDir.path);
+
+        final providerTrackId =
+            (resolvedExtId == downloadService &&
+                (resolved.providerTrackId?.isNotEmpty == true))
+            ? resolved.providerTrackId!
+            : '';
+
+        final payload = DownloadRequestPayload(
+          isrc: resolved.isrc ?? '',
+          service: downloadService,
+          downloadProvider: downloadService,
+          providerTrackId: providerTrackId,
+          spotifyId: spotifyId,
+          deezerId: deezerId,
+          tidalId: resolved.extra['tidal_id']?.toString() ?? '',
+          qobuzId: resolved.extra['qobuz_id']?.toString() ?? '',
+          trackName: resolved.title,
+          artistName: resolved.artist,
+          albumName: resolved.album,
+          albumArtist:
+              _nonEmptyOrNull(resolved.extra['album_artist']?.toString()) ??
+              resolved.artist,
+          coverUrl: resolved.coverUrl ?? '',
+          outputDir: attemptDir.path,
+          filenameFormat: 'smart_shuffle_track',
+          quality: attempt.quality,
+          embedMetadata: false,
+          embedLyrics: false,
+          embedReplayGain: false,
+          durationMs: resolved.durationMs ?? 0,
+          source: sourceProvider,
+          genre: resolved.genre ?? '',
+          itemId: itemId,
+          storageMode: 'app',
+          useExtensions: true,
+          useFallback: true,
+        );
+
+        final rawResult = await _downloadByStrategy(
+          payload: payload,
+          useExtensions: true,
+          useFallback: true,
+        ).timeout(_downloadTimeout);
+        final result = DownloadResult.fromMap(rawResult);
+        final rawFilePath = result.filePath?.trim() ?? '';
+        if (!result.success || rawFilePath.isEmpty) {
+          SmartShuffleDebugLog.instance.log(
+            'Resolver',
+            'Attempt $downloadService/${attempt.quality} failed for "${candidate.title}", trying fallback',
+          );
+          continue;
+        }
+
+        var stagedPath = rawFilePath.startsWith('EXISTS:')
+            ? rawFilePath.substring('EXISTS:'.length).trim()
+            : rawFilePath;
+        if (stagedPath.isEmpty) continue;
+
+        final decryption = result.decryption;
+        if (decryption != null) {
+          final decrypted = await _decryptDownload(
+            inputPath: stagedPath,
+            descriptor: decryption,
+            deleteOriginal: true,
+          );
+          if (decrypted == null || decrypted.trim().isEmpty) {
+            continue;
+          }
+          stagedPath = decrypted;
+        }
+
+        if (_isUnsupportedCodecOutput(
+              rawResult['format']?.toString(),
+              stagedPath,
+              requestedQuality: attempt.quality,
+            ) ||
+            !await TempTrackCache.isValidPlayableAudioFile(File(stagedPath))) {
+          SmartShuffleDebugLog.instance.log(
+            'Resolver',
+            'Rejected invalid/unsupported codec output on $downloadService/${attempt.quality} for "${candidate.title}"',
+          );
+          continue;
+        }
+
+        final cachedPath = await cache.registerTempFile(
+          trackKey: candidate.trackKey,
+          tempFilePath: stagedPath,
+        );
+        SmartShuffleDebugLog.instance.log(
+          'Resolver',
+          'Cached "${candidate.title}" via $downloadService/${attempt.quality}',
+        );
+        return cachedPath;
+      } catch (error) {
+        _log.w(
+          'Attempt $downloadService/${attempt.quality} failed (${candidate.title}): $error',
+        );
+      } finally {
+        try {
+          await _clearItemProgress(itemId);
+        } catch (_) {}
+        if (dirScopeToken.isNotEmpty) {
+          try {
+            await _releaseDownloadDirectory(dirScopeToken);
+          } catch (_) {}
+        }
+        try {
+          if (await attemptDir.exists()) {
+            await attemptDir.delete(recursive: true);
+          }
+        } catch (_) {}
+      }
+    }
+
+    SmartShuffleDebugLog.instance.log(
+      'Resolver',
+      'All provider/quality fallbacks exhausted for "${candidate.title}"',
+    );
+    return null;
+  }
+
+  static List<({Extension extension, String quality})> _buildAttemptPlan({
+    required List<Extension> extensions,
+    required String desiredQuality,
+  }) {
+    const ladder = <String>[
+      'HI_RES_LOSSLESS',
+      'HI_RES',
+      'LOSSLESS',
+      'OPUS_320',
+      'MP3_320',
+      'OPUS_128',
+    ];
+    final normalizedDesired = desiredQuality.trim().toUpperCase();
+    final qualityOrder = <String>[
+      if (normalizedDesired.isNotEmpty) normalizedDesired,
+      for (final tier in ladder)
+        if (tier != normalizedDesired) tier,
+    ];
+
+    final plan = <({Extension extension, String quality})>[];
+    final seen = <String>{};
+    for (final ext in extensions) {
+      final supported = ext.qualityOptions
+          .map((q) => q.id.trim().toUpperCase())
+          .where((id) => id.isNotEmpty && !_isDolbyQualityId(id))
+          .toList(growable: false);
+      final candidates = supported.isEmpty
+          ? <String>[
+              if (normalizedDesired.isNotEmpty) normalizedDesired else 'LOSSLESS',
+              if (normalizedDesired != 'OPUS_320') 'OPUS_320',
+            ]
+          : <String>[
+              for (final q in qualityOrder)
+                if (supported.contains(q)) q,
+              if (plan.isEmpty && supported.isNotEmpty) supported.first,
+            ];
+      for (final q in candidates.take(2)) {
+        final key = '${ext.id}|$q';
+        if (seen.add(key)) {
+          plan.add((extension: ext, quality: q));
+        }
+      }
+    }
+    return plan;
+  }
+
+  static bool _isDolbyQualityId(String id) {
+    final upper = id.toUpperCase();
+    return upper.contains('DOLBY') ||
+        upper.contains('ATMOS') ||
+        upper.contains('EAC3') ||
+        upper.contains('AC3');
+  }
+
+  static bool _isUnsupportedCodecOutput(
+    String? format,
+    String filePath, {
+    required String requestedQuality,
+  }) {
+    if (_isDolbyQualityId(requestedQuality)) return false;
+    final hint = '${format ?? ''} $filePath'.toLowerCase();
+    return hint.contains('eac3') ||
+        hint.contains('ec-3') ||
+        hint.contains('ac-3') ||
+        hint.contains('ac3') ||
+        hint.contains('atmos');
+  }
+
+  Future<Directory> _resolveStagingDirectory(
+    TempTrackCacheInterface cache,
+  ) async {
+    if (cache is TempTrackCache) {
+      return cache.stagingDirectory();
+    }
+    final base = await _temporaryDirectory();
+    final staging = Directory(
+      p.join(base.path, 'smart_shuffle_cache', 'staging'),
+    );
+    if (!await staging.exists()) {
+      await staging.create(recursive: true);
+    }
+    return staging;
+  }
+
+  Future<List<Extension>> _loadEnabledExtensions() async {
+    try {
+      final rawList = await _getInstalledExtensions();
+      return <Extension>[
+        for (final raw in rawList)
+          if (Extension.fromJson(raw) case final ext when ext.enabled) ext,
+      ];
+    } catch (error) {
+      _log.w('Failed to load installed extensions: $error');
+      return const <Extension>[];
+    }
+  }
+
+  SmartShuffleCandidate? _candidateFromBackendMap(
+    Map<String, dynamic> raw, {
+    String? defaultExtensionId,
+  }) {
+    final track = Track.fromBackendMap(raw, source: defaultExtensionId);
+    if (track.isCollection || track.name.trim().isEmpty) {
+      return null;
+    }
+    final extId =
+        _nonEmptyOrNull(raw['source']?.toString()) ??
+        _nonEmptyOrNull(raw['provider_id']?.toString()) ??
+        _nonEmptyOrNull(track.source) ??
+        _nonEmptyOrNull(defaultExtensionId);
+    final rawId = track.id.trim();
+    final providerTrackId = _extractProviderTrackId(raw, rawId, extId);
+    final directUrl =
+        _nonEmptyOrNull(raw['stream_url']?.toString()) ??
+        _nonEmptyOrNull(raw['url']?.toString());
+    final canonicalSource =
+        (directUrl != null && _isDirectAudioUrl(directUrl))
+        ? directUrl
+        : 'extension://${extId ?? 'provider'}/${rawId.isNotEmpty ? rawId : providerTrackId}';
+    final durationMs = extractDurationMs(raw);
+
+    return SmartShuffleCandidate(
+      id: rawId.isNotEmpty ? rawId : canonicalSource,
+      title: track.name.trim(),
+      artist: track.artistName.trim(),
+      album: track.albumName.trim(),
+      genre: _nonEmptyOrNull(track.genre),
+      isrc: _nonEmptyOrNull(track.isrc),
+      durationMs: durationMs > 0 ? durationMs : null,
+      coverUrl: _nonEmptyOrNull(track.coverUrl),
+      source: canonicalSource,
+      origin: CandidateOrigin.extension,
+      extensionId: extId,
+      providerTrackId: _nonEmptyOrNull(providerTrackId),
+      extra: <String, dynamic>{
+        if (rawId.isNotEmpty) 'raw_id': rawId,
+        if (raw['spotify_id'] != null) 'spotify_id': raw['spotify_id'],
+        if (raw['deezer_id'] != null) 'deezer_id': raw['deezer_id'],
+        if (raw['tidal_id'] != null) 'tidal_id': raw['tidal_id'],
+        if (raw['qobuz_id'] != null) 'qobuz_id': raw['qobuz_id'],
+        if (track.albumArtist != null && track.albumArtist!.isNotEmpty)
+          'album_artist': track.albumArtist,
+      },
+    );
+  }
+
+  static String _extractProviderTrackId(
+    Map<String, dynamic> raw,
+    String rawId,
+    String? extensionId,
+  ) {
+    final explicit = raw['provider_track_id']?.toString().trim() ?? '';
+    if (explicit.isNotEmpty) return explicit;
+    if (extensionId != null && extensionId.isNotEmpty) {
+      final prefix = '${extensionId.toLowerCase()}:';
+      if (rawId.toLowerCase().startsWith(prefix)) {
+        return rawId.substring(prefix.length);
+      }
+    }
+    return rawId;
+  }
+
+  SmartShuffleCandidate? _bestMatch(
+    SmartShuffleCandidate target,
+    List<SmartShuffleCandidate> candidates,
+  ) {
+    SmartShuffleCandidate? best;
+    var bestScore = 0;
+
+    final targetIsrc = target.isrc?.trim().toUpperCase() ?? '';
+    final targetTitle = _normalizeText(target.title);
+    final targetTitleCore = _stripBracketSuffix(_normalizeText(target.title));
+    final targetArtist = _normalizePrimaryArtist(target.artist);
+
+    for (final item in candidates) {
+      var score = 0;
+      final itemIsrc = item.isrc?.trim().toUpperCase() ?? '';
+      if (targetIsrc.isNotEmpty &&
+          itemIsrc.isNotEmpty &&
+          targetIsrc == itemIsrc) {
+        score = 1000;
+      } else {
+        final itemTitle = _normalizeText(item.title);
+        final itemTitleCore = _stripBracketSuffix(itemTitle);
+        final itemPrimaryArtist = _normalizePrimaryArtist(item.artist);
+
+        final titleExact = targetTitle.isNotEmpty && itemTitle == targetTitle;
+        final titleCoreExact =
+            targetTitleCore.isNotEmpty && itemTitleCore == targetTitleCore;
+        if (!titleExact && !titleCoreExact) continue;
+
+        final itemArtists = splitArtistTagValues(item.artist)
+            .map(_normalizeText)
+            .where((a) => a.isNotEmpty)
+            .toSet();
+        final targetArtists = splitArtistTagValues(target.artist)
+            .map(_normalizeText)
+            .where((a) => a.isNotEmpty)
+            .toSet();
+        final exactCreditOverlap = targetArtists.any(itemArtists.contains);
+        final artistMatches =
+            targetArtist.isEmpty ||
+            exactCreditOverlap ||
+            itemPrimaryArtist == targetArtist ||
+            (targetArtist.length >= 4 && itemPrimaryArtist.contains(targetArtist));
+        if (!artistMatches) continue;
+
+        score = titleExact ? 100 : 80;
+        if (targetArtist.isNotEmpty &&
+            (itemPrimaryArtist == targetArtist || exactCreditOverlap)) {
+          score += 20;
+        }
+      }
+
+      if (target.durationMs != null &&
+          target.durationMs! > 0 &&
+          item.durationMs != null &&
+          item.durationMs! > 0) {
+        final diffMs = (target.durationMs! - item.durationMs!).abs();
+        if (diffMs > 25000 && score < 1000) {
+          continue;
+        } else if (diffMs <= 3000) {
+          score += 10;
+        }
+      }
+
+      if (score >= 70 && score > bestScore) {
+        bestScore = score;
+        best = item;
+      }
+    }
+    return best;
+  }
+
+  static String _candidateDedupKey(SmartShuffleCandidate candidate) {
+    final isrc = candidate.isrc?.trim().toUpperCase() ?? '';
+    if (isrc.isNotEmpty) return 'isrc:$isrc';
+    return 'ta:${_normalizeText(candidate.title)}|${_normalizePrimaryArtist(candidate.artist)}';
+  }
+
+  static String _normalizeText(String value) {
+    return value
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+        .trim()
+        .replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  static String _stripBracketSuffix(String normalized) {
+    return normalized
+        .replaceAll(RegExp(r'\s*[\(\[].*?[\)\]]'), '')
+        .trim();
+  }
+
+  static String _normalizePrimaryArtist(String artist) {
+    final primary = artist
+        .split(RegExp(r'\s*(?:,|;|&| feat\.? | ft\.? | x )\s*', caseSensitive: false))
+        .first;
+    return _normalizeText(primary);
+  }
+
+  static String? _nonEmptyOrNull(String? value) {
+    if (value == null) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  static bool _isDirectAudioUrl(String source) {
+    final uri = Uri.tryParse(source);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    if (host.contains('cdns-preview') || uri.path.contains('/preview/')) {
+      return false;
+    }
+    final ext = _extractExtension(source);
+    return ext != null && _directAudioExtensions.contains(ext);
+  }
+
+  static String? _extractExtension(String pathOrUrl) {
+    final parsed = Uri.tryParse(pathOrUrl);
+    final last = parsed != null && parsed.pathSegments.isNotEmpty
+        ? parsed.pathSegments.last
+        : p.basename(pathOrUrl);
+    final dot = last.lastIndexOf('.');
+    if (dot < 0 || dot + 1 >= last.length) return null;
+    final suffix = last.substring(dot + 1).toLowerCase();
+    return RegExp(r'^[a-z0-9]{1,10}$').hasMatch(suffix) ? '.$suffix' : null;
+  }
+}

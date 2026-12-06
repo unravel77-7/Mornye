@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:audio_service/audio_service.dart';
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoButton, CupertinoColors, CupertinoIcons;
@@ -7,6 +9,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
+import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
+import 'package:mornye/ui/smart_shuffle/smart_shuffle_widgets.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/mornye_queue_panel_row.dart';
 import 'package:mornye/widgets/mornye_squircle_border.dart';
@@ -119,6 +124,13 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
     final start = ref.watch(currentQueueIndexProvider) + 1;
     final count = queue.length - start;
     final controller = ref.read(musicPlayerControllerProvider);
+    final smartMode = ref.watch(smartShuffleModeProvider);
+    final isRemote = controller.remote != null;
+    final effectiveShuffleMode = isRemote
+        ? (playback.shuffle ? SmartShuffleMode.shuffle : SmartShuffleMode.off)
+        : (smartMode == SmartShuffleMode.off && playback.shuffle
+              ? SmartShuffleMode.shuffle
+              : smartMode);
     final autoMix = ref.watch(settingsProvider.select((s) => s.autoMix));
     final autoplay = ref.watch(settingsProvider.select((s) => s.autoplay));
     // Locked: no reordering or swiping songs away here; adding still works.
@@ -272,13 +284,27 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                   Row(
                     children: [
                       modeButton(
-                        icon: CupertinoIcons.shuffle,
-                        label: playback.shuffle
-                            ? context.l10n.nowPlayingShuffleOn
-                            : context.l10n.nowPlayingPlayInOrder,
-                        selected: playback.shuffle,
-                        onPressed: () =>
-                            controller.setShuffle(!playback.shuffle),
+                        icon:
+                            effectiveShuffleMode == SmartShuffleMode.smartShuffle
+                            ? Icons.auto_awesome
+                            : CupertinoIcons.shuffle,
+                        label: isRemote
+                            ? (playback.shuffle
+                                  ? context.l10n.nowPlayingShuffleOn
+                                  : context.l10n.nowPlayingPlayInOrder)
+                            : smartShuffleModeTooltip(effectiveShuffleMode),
+                        selected: effectiveShuffleMode != SmartShuffleMode.off,
+                        onPressed: isRemote
+                            ? () => controller.setShuffle(!playback.shuffle)
+                            : () => unawaited(
+                                ref
+                                    .read(smartShuffleConfigProvider.notifier)
+                                    .setMode(
+                                      nextSmartShuffleMode(
+                                        effectiveShuffleMode,
+                                      ),
+                                    ),
+                              ),
                       ),
                       const SizedBox(width: 12),
                       modeButton(
@@ -320,6 +346,20 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                             .setAutoMix(!autoMix),
                       ),
                     ],
+                  ),
+                if (songs &&
+                    effectiveShuffleMode == SmartShuffleMode.smartShuffle)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: SmartShuffleVibeBar(
+                      activeVibe: ref.watch(smartShuffleVibeProvider),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: panelLook ? 10 : 0,
+                      ),
+                      onSelectVibe: (vibe) => unawaited(
+                        ref.read(smartShuffleVibeProvider.notifier).toggle(vibe),
+                      ),
+                    ),
                   ),
                 Padding(
                   padding: panelLook
@@ -575,21 +615,60 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                         color: fg.withValues(alpha: 0.7),
                       ),
                     ),
-                    trailing: locked
-                        ? null
-                        : ReorderableDragStartListener(
-                            index: index,
-                            child: ColoredBox(
-                              color: Colors.transparent,
-                              child: SizedBox.square(
-                                dimension: 44,
-                                child: Icon(
-                                  CupertinoIcons.line_horizontal_3,
-                                  color: fg.withValues(alpha: 0.38),
+                    trailing: Consumer(
+                      builder: (context, ref, _) {
+                        ref.watch(smartShuffleResolvingKeysProvider);
+                        final coordinator = ref.read(
+                          smartShuffleCoordinatorProvider,
+                        );
+                        final isSmartShuffle =
+                            item.extras?['smartShuffle'] == true;
+                        final accessory = isSmartShuffle
+                            ? SmartShuffleQueueAccessory(
+                                isSmartSuggested: true,
+                                reason: item.extras?['smartShuffleReason']
+                                    ?.toString(),
+                                isCached: coordinator.isMediaCached(item),
+                                isBuffering: coordinator.isMediaResolving(item),
+                                foregroundColor: fg.withValues(alpha: 0.72),
+                                badgeBackgroundColor: fg.withValues(
+                                  alpha: 0.14,
                                 ),
-                              ),
-                            ),
-                          ),
+                                onNotInterested: () {
+                                  unawaited(
+                                    ref
+                                        .read(smartShuffleCoordinatorProvider)
+                                        .dismissMediaItem(item),
+                                  );
+                                  controller.removeQueuedItem(item);
+                                },
+                              )
+                            : null;
+                        final dragHandle = locked
+                            ? null
+                            : ReorderableDragStartListener(
+                                index: index,
+                                child: ColoredBox(
+                                  color: Colors.transparent,
+                                  child: SizedBox.square(
+                                    dimension: 44,
+                                    child: Icon(
+                                      CupertinoIcons.line_horizontal_3,
+                                      color: fg.withValues(alpha: 0.38),
+                                    ),
+                                  ),
+                                ),
+                              );
+                        if (accessory == null) {
+                          return dragHandle ?? const SizedBox.shrink();
+                        }
+                        if (dragHandle == null) return accessory;
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [accessory, dragHandle],
+                        );
+                      },
+                    ),
                     onTap: () => controller.jumpTo(start + index),
                   ),
                 );

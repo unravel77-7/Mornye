@@ -71,6 +71,48 @@ final _log = AppLogger('MusicPlayerRuntime');
 /// when the next song plays in its place.
 typedef UnplayableSong = ({String format, bool skipped});
 
+/// Decoupled bridge allowing [MusicPlayerRuntime] and [MusicPlayerHandler]
+/// to coordinate with Smart Shuffle, taste feedback, and rolling prefetch
+/// without circular package dependencies.
+abstract interface class SmartShuffleRuntimeBridge {
+  bool get isSmartShuffleActive;
+
+  void onPlayerShuffleModeChanged(AudioServiceShuffleMode mode);
+
+  void onActiveTrackChanged(
+    PlayableMedia? current,
+    List<PlayableMedia> upcoming,
+  );
+
+  void onPlaybackPosition({
+    required PlayableMedia current,
+    required Duration position,
+    required Duration? duration,
+    required List<PlayableMedia> recent,
+    required List<PlayableMedia> upcoming,
+    required Future<void> Function(List<PlayableMedia> items) onEnqueue,
+  });
+
+  void onTrackOutcome(
+    PlayableMedia media, {
+    required bool completed,
+    required bool skipped,
+    required int listenedMs,
+  });
+
+  void onTrackReplayed(PlayableMedia media);
+
+  Future<List<PlayableMedia>> fillNextTracks({
+    required PlayableMedia current,
+    required List<PlayableMedia> recent,
+    required List<PlayableMedia> upcoming,
+  });
+
+  Future<String?> resolvePlayableSourceForMedia(PlayableMedia media);
+
+  void markMediaFailed(PlayableMedia media);
+}
+
 /// The process services used by a player. Tests can replace effects without
 /// changing the queue, transport, interruption or automation algorithms.
 class PlaybackDependencies {
@@ -456,6 +498,7 @@ class MusicPlayerRuntime {
   RemotePlayback? _remote;
   RemoteMediaSession? _remoteSession;
   bool _soundsBesideRemote = false;
+  SmartShuffleRuntimeBridge? smartShuffle;
   final _arriving = <String, ({String url, Future<void> done})>{};
   bool _coversPrepared = false;
   static const _coverTrimDelay = Duration(minutes: 2);

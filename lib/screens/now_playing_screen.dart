@@ -18,10 +18,12 @@ import 'package:mornye/providers/lyrics_translation_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/runtime_profile_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/smart_shuffle_provider.dart';
 import 'package:mornye/providers/song_lyrics_offset_provider.dart';
 import 'package:mornye/routes/now_playing_route.dart';
 import 'package:mornye/screens/equalizer_screen.dart';
 import 'package:mornye/screens/lyrics_share_screen.dart';
+import 'package:mornye/services/smart_shuffle/smart_shuffle_coordinator.dart';
 import 'package:mornye/theme/cover_palette.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/theme/player_artwork_theme.dart';
@@ -1854,6 +1856,19 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                             onTap: () =>
                                 Navigator.of(sheetContext).pop('linkSave'),
                           ),
+                        if (!saveToPhone &&
+                            SmartShuffleCoordinator.instance.isTempCachedMedia(
+                              mediaItem,
+                            ))
+                          SettingsItem(
+                            icon: Icons.download_done_outlined,
+                            title: 'Save to Library',
+                            subtitle: 'Move temp-cached song permanently (0s)',
+                            trailing: const SizedBox.shrink(),
+                            onTap: () => Navigator.of(
+                              sheetContext,
+                            ).pop('saveTempToLibrary'),
+                          ),
                         if (!saveToPhone && canSaveNetworkOfflineSource(source))
                           SettingsItem(
                             icon: Icons.download_for_offline_outlined,
@@ -1962,6 +1977,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
         break;
       case 'networkOffline':
         await savePlayingNetworkOffline(context, ref, mediaItem);
+        break;
+      case 'saveTempToLibrary':
+        await saveTempTrackToLibrary(context, ref, mediaItem);
         break;
       case 'details':
         unawaited(

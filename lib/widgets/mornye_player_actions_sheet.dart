@@ -9,6 +9,7 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/mornye_context_menu.dart';
 import 'package:mornye/widgets/player_kinds/player_kind_state.dart';
 import 'package:mornye/services/network_offline_saver.dart';
+import 'package:mornye/services/smart_shuffle/smart_shuffle_coordinator.dart';
 
 /// Navigation for the title/artist, separate from playback and file actions.
 class MornyePlayerNavigationMenu extends StatelessWidget {
@@ -262,6 +263,15 @@ class MornyePlayerActionsSheet extends ConsumerWidget {
                 'linkSave',
                 context.l10n.linkSaveToPhone,
                 CupertinoIcons.device_phone_portrait,
+              ),
+            if (!saveToPhone &&
+                SmartShuffleCoordinator.instance.isTempCachedMedia(mediaItem))
+              _action(
+                context,
+                'saveTempToLibrary',
+                'Save to Library',
+                CupertinoIcons.arrow_down_circle,
+                subtitle: 'Keep temp-cached audio permanently (0s)',
               ),
             if (!saveToPhone &&
                 canSaveNetworkOfflineSource(

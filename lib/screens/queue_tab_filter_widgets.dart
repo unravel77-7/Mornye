@@ -584,6 +584,35 @@ extension _QueueTabFilterWidgets on _QueueTabState {
             ),
           ),
 
+        if (filterMode == 'playlists')
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: Material(
+                color: colorScheme.secondaryContainer.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(16),
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  leading: AppIcon(
+                    Icons.auto_awesome,
+                    color: colorScheme.primary,
+                  ),
+                  title: const Text('For You - AI Playlists'),
+                  subtitle: const Text(
+                    'Generate personalized mixes from your listening taste',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const AppIcon(Icons.chevron_right),
+                  onTap: () => pushPage<void>(
+                    context,
+                    (_) => const ConnectedAiPlaylistsPage(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+
         if (filterMode == 'playlists' &&
             (playlistIndexes.isNotEmpty || specialEntries.isNotEmpty)) ...[
           SliverToBoxAdapter(

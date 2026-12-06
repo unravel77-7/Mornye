@@ -28,6 +28,8 @@ class PlayableMedia {
   final bool explicit;
   final String? genre;
   final bool autoplay;
+  final bool smartShuffle;
+  final String? smartShuffleReason;
   final Map<String, dynamic> displayMetadata;
 
   /// A song unless it is a station, an episode or an audiobook file.
@@ -53,6 +55,8 @@ class PlayableMedia {
     this.explicit = false,
     this.genre,
     this.autoplay = false,
+    this.smartShuffle = false,
+    this.smartShuffleReason,
     this.displayMetadata = const {},
     this.kind = MediaKind.song,
     this.collectionId,
@@ -112,6 +116,9 @@ class PlayableMedia {
     if (explicit) 'explicit': true,
     if (genre != null) 'genre': genre,
     if (autoplay) 'autoplay': true,
+    if (smartShuffle) 'smartShuffle': true,
+    if (smartShuffleReason != null && smartShuffleReason!.isNotEmpty)
+      'smartShuffleReason': smartShuffleReason,
     if (displayMetadata.isNotEmpty) 'displayMetadata': displayMetadata,
     if (!kind.isSong) 'kind': kind.name,
     if (collectionId != null) 'collectionId': collectionId,
@@ -159,6 +166,8 @@ class PlayableMedia {
       explicit: parseExplicitFlag(json['explicit']) == true,
       genre: json['genre'] as String?,
       autoplay: json['autoplay'] == true,
+      smartShuffle: json['smartShuffle'] == true,
+      smartShuffleReason: json['smartShuffleReason'] as String?,
       displayMetadata: playbackDisplayMetadata(json['displayMetadata']),
       kind: MediaKind.parse(json['kind']),
       collectionId: json['collectionId'] as String?,
@@ -222,6 +231,9 @@ class PlayableMedia {
           'format': format!.trim(),
         if (explicit) 'explicit': true,
         if (autoplay) 'autoplay': true,
+        if (smartShuffle) 'smartShuffle': true,
+        if (smartShuffleReason != null && smartShuffleReason!.isNotEmpty)
+          'smartShuffleReason': smartShuffleReason,
         'playbackInstance': ?playbackInstance,
       },
     );

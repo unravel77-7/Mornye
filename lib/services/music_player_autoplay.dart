@@ -438,7 +438,8 @@ class _MusicAutoplay {
 
   bool get enabled =>
       handler._settings.autoplay &&
-      handler._repeatMode == AudioServiceRepeatMode.none;
+      handler._repeatMode == AudioServiceRepeatMode.none &&
+      !(handler._runtime.smartShuffle?.isSmartShuffleActive ?? false);
 
   int get manualInsertIndex {
     for (var i = handler._index + 1; i < handler._media.length; i++) {
