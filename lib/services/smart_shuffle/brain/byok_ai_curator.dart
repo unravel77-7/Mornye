@@ -167,6 +167,7 @@ class ByokAiCurator {
   final bool _ownsClient;
   final SmartShuffleKeyStore _keyStore;
   final DateTime Function() _now;
+  final Map<String, DateTime> _aiErrorBackoffUntil = <String, DateTime>{};
 
   SmartShuffleKeyStore get keyStore => _keyStore;
 
@@ -252,6 +253,11 @@ class ByokAiCurator {
 
     final model = _effectiveModel(config);
     if (model.isEmpty) {
+      return fallback;
+    }
+    final backoffKey = '${config.aiProvider.name}|$model';
+    final backoffUntil = _aiErrorBackoffUntil[backoffKey];
+    if (backoffUntil != null && _now().isBefore(backoffUntil)) {
       return fallback;
     }
     if (config.aiProvider == AiProviderType.openaiCompatible &&
@@ -436,6 +442,13 @@ class ByokAiCurator {
       return result;
     } catch (error) {
       _log.w('AI rerank failed, falling back to local score: $error');
+      if (error is _AiHttpException &&
+          error.statusCode >= 400 &&
+          error.statusCode < 500) {
+        _aiErrorBackoffUntil['${config.aiProvider.name}|$model'] = _now().add(
+          const Duration(seconds: 60),
+        );
+      }
       SmartShuffleDebugLog.instance.log('AI', 'Rerank fallback: $error');
       return fallback;
     }
@@ -750,7 +763,14 @@ class ByokAiCurator {
   }
 
   static String _effectiveModel(SmartShuffleConfig config) {
-    final trimmed = config.aiModel.trim();
+    var trimmed = config.aiModel.trim();
+    if (config.aiProvider == AiProviderType.groq) {
+      if (trimmed == 'qwen3.8-27b') {
+        trimmed = 'qwen/qwen3.8-27b';
+      } else if (trimmed == 'llama-3.1-8b-instant') {
+        trimmed = 'openai/gpt-oss-120b';
+      }
+    }
     if (trimmed.isNotEmpty) return trimmed;
     return defaultModelFor(config.aiProvider);
   }
@@ -1300,4 +1320,7 @@ class _AiHttpException implements Exception {
 
   final int statusCode;
   final String userMessage;
+
+  @override
+  String toString() => 'HTTP $statusCode: $userMessage';
 }

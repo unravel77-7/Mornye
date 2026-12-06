@@ -524,6 +524,14 @@ class SmartShuffleConfig {
       (value) => value.name == rawProvider,
       orElse: () => AiProviderType.none,
     );
+    var aiModel = json['aiModel']?.toString() ?? '';
+    if (aiProvider == AiProviderType.groq) {
+      if (aiModel == 'qwen3.8-27b') {
+        aiModel = 'qwen/qwen3.8-27b';
+      } else if (aiModel == 'llama-3.1-8b-instant') {
+        aiModel = 'openai/gpt-oss-120b';
+      }
+    }
     var threshold =
         (json['prefetchThreshold'] as num?)?.toDouble() ??
         defaultPrefetchThreshold;
@@ -542,7 +550,7 @@ class SmartShuffleConfig {
     return SmartShuffleConfig(
       mode: mode,
       aiProvider: aiProvider,
-      aiModel: json['aiModel']?.toString() ?? '',
+      aiModel: aiModel,
       aiBaseUrl: json['aiBaseUrl']?.toString() ?? '',
       geminiApiKey: geminiApiKey ?? defaultGeminiApiKey,
       groqApiKey: groqApiKey ?? defaultGroqApiKey,

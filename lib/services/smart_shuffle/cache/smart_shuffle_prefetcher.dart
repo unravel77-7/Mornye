@@ -192,6 +192,7 @@ class SmartShufflePrefetcher {
     required List<SmartShuffleCandidate> candidates,
     required SmartShuffleConfig config,
     int? maxCount,
+    Future<void> Function(SmartShuffleCandidate verified)? onVerified,
   }) async {
     final targetCount =
         maxCount ??
@@ -224,14 +225,15 @@ class SmartShufflePrefetcher {
         continue;
       }
 
-      verified.add(candidate.copyWith(cachedLocalPath: playablePath));
-    }
-
-    if (verified.isNotEmpty) {
+      final resolvedCandidate = candidate.copyWith(cachedLocalPath: playablePath);
+      verified.add(resolvedCandidate);
       await _enqueuePinUpdate(() async {
-        _prefetchedKeys.addAll(verified.map((c) => c.trackKey));
+        _prefetchedKeys.add(resolvedCandidate.trackKey);
         await _reconcilePinsLocked();
       });
+      if (onVerified != null) {
+        await onVerified(resolvedCandidate);
+      }
     }
 
     return verified;

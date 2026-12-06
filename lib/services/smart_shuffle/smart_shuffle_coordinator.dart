@@ -91,6 +91,7 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
   bool _syncingPlayerShuffle = false;
   String? _lastPrefetchedTrackKey;
   DateTime? _lastTopUpAttemptAt;
+  DateTime? _noMatchBackoffUntil;
   int _activeTrackGeneration = 0;
   int _playNowGeneration = 0;
   Future<void>? _prefetchTurnFuture;
@@ -240,6 +241,8 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     }
     if (mode == SmartShuffleMode.smartShuffle) {
       _lastPrefetchedTrackKey = null;
+      _lastTopUpAttemptAt = null;
+      _noMatchBackoffUntil = null;
       _triggerImmediateFillIfNeeded();
     }
   }
@@ -300,6 +303,7 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     _activeTrackGeneration++;
     _lastPrefetchedTrackKey = null;
     _lastTopUpAttemptAt = null;
+    _noMatchBackoffUntil = null;
     final activeKey = _trackKeyForMedia(current);
     final upcomingKeys = [
       for (final item in upcoming.take(config.prefetchAheadCount))
@@ -328,6 +332,10 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     if (!isSmartShuffleActive && !hasSmartUpcoming) return;
 
     if (_prefetchTurnFuture != null) return;
+    final noMatchBackoff = _noMatchBackoffUntil;
+    if (noMatchBackoff != null && DateTime.now().isBefore(noMatchBackoff)) {
+      return;
+    }
     final activeKey = _trackKeyForMedia(current);
     final needsTopUp = isSmartShuffleActive && upcoming.length < 3;
     if (_lastPrefetchedTrackKey == activeKey && !needsTopUp) {
@@ -454,52 +462,53 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     );
     if (picked.isEmpty || _activeTrackGeneration != trackGen) return;
 
-    _setResolvingKeys(picked.take(missing + 1).map((c) => c.trackKey), true);
-    final List<SmartShuffleCandidate> verified;
-    try {
-      verified = await prefetcher.verifyBeforeQueue(
-        candidates: picked,
-        config: config,
-        maxCount: missing.clamp(1, aheadTarget),
-      );
-    } finally {
-      _setResolvingKeys(picked.take(missing + 1).map((c) => c.trackKey), false);
-    }
-    if (verified.isEmpty || _activeTrackGeneration != trackGen) return;
-    _markCandidatesCached(verified);
-    await prefetcher.updatePins(
-      activeTrackKey: activeKey,
-      prefetchedTrackKeys: [
-        for (final c in upcomingCandidates) c.trackKey,
-        for (final c in verified) c.trackKey,
-      ],
-    );
-    if (_activeTrackGeneration != trackGen || !isSmartShuffleActive) return;
-    final totalMs = duration?.inMilliseconds ?? 0;
-    final pct = totalMs > 0
-        ? (position.inMilliseconds * 100 / totalMs).round()
-        : 0;
-    SmartShuffleDebugLog.instance.log(
-      'Lookahead',
-      'Buffered ${verified.length} track(s) at $pct% (queue=${upcoming.length + verified.length}/$aheadTarget)',
-    );
-
     final existingSources = <String>{
       current.source,
       for (final item in upcoming) item.source,
     };
-    final mediaToEnqueue = <PlayableMedia>[];
-    for (final candidate in verified) {
-      final media = _playableFromCandidate(candidate);
-      if (existingSources.add(media.source)) {
-        mediaToEnqueue.add(media);
-      }
+    final addedTrackKeys = <String>[];
+    var enqueuedCount = 0;
+
+    _setResolvingKeys(picked.take(missing + 1).map((c) => c.trackKey), true);
+    try {
+      await prefetcher.verifyBeforeQueue(
+        candidates: picked,
+        config: config,
+        maxCount: missing.clamp(1, aheadTarget),
+        onVerified: (candidate) async {
+          if (_activeTrackGeneration != trackGen || !isSmartShuffleActive) {
+            return;
+          }
+          _markCandidatesCached(<SmartShuffleCandidate>[candidate]);
+          final media = _playableFromCandidate(candidate);
+          if (existingSources.add(media.source)) {
+            enqueuedCount++;
+            addedTrackKeys.add(candidate.trackKey);
+            SmartShuffleDebugLog.instance.log(
+              'Lookahead',
+              'Queued $enqueuedCount/$missing: "${candidate.title}" (${upcoming.length + enqueuedCount}/$aheadTarget)',
+            );
+            await onEnqueue(<PlayableMedia>[media]);
+          }
+        },
+      );
+    } finally {
+      _setResolvingKeys(picked.take(missing + 1).map((c) => c.trackKey), false);
     }
-    if (mediaToEnqueue.isNotEmpty &&
-        isSmartShuffleActive &&
-        _activeTrackGeneration == trackGen) {
-      await onEnqueue(mediaToEnqueue);
+
+    if (_activeTrackGeneration != trackGen || !isSmartShuffleActive) return;
+    if (enqueuedCount == 0) {
+      _noMatchBackoffUntil = DateTime.now().add(const Duration(seconds: 45));
+      return;
     }
+    _noMatchBackoffUntil = null;
+    await prefetcher.updatePins(
+      activeTrackKey: activeKey,
+      prefetchedTrackKeys: [
+        for (final c in upcomingCandidates) c.trackKey,
+        ...addedTrackKeys,
+      ],
+    );
   }
 
   @override
@@ -530,9 +539,6 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     if (!isSmartShuffleActive || !current.kind.isSong) {
       return const <PlayableMedia>[];
     }
-    final aheadTarget = config.prefetchAheadCount > 0
-        ? config.prefetchAheadCount.clamp(3, 4)
-        : 4;
     var picked = await brain.pickNextTracks(
       currentTrack: _candidateFromMedia(current),
       recentHistory: [for (final item in recent) _candidateFromMedia(item)],
@@ -557,14 +563,14 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     var verified = await prefetcher.verifyBeforeQueue(
       candidates: picked,
       config: config,
-      maxCount: aheadTarget,
+      maxCount: 1,
     );
     if (verified.isEmpty) {
       prefetcher.clearFailureCooldown();
       verified = await prefetcher.verifyBeforeQueue(
         candidates: picked,
         config: config,
-        maxCount: aheadTarget,
+        maxCount: 1,
       );
     }
     _markCandidatesCached(verified);
@@ -797,6 +803,7 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
   /// Smart Shuffle items cleanly.
   Future<void> setVibeSteering(String vibe) async {
     await initialize();
+    _noMatchBackoffUntil = null;
     final next = vibeSteeringNotifier.value == vibe ? '' : vibe;
     vibeSteeringNotifier.value = next;
     SmartShuffleDebugLog.instance.log(

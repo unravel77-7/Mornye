@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -23,6 +24,7 @@ import 'package:mornye/utils/int_utils.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 final AppLogger _log = AppLogger('MornyeTrackResolver');
 
@@ -890,16 +892,18 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
 
     final preferredId = config.preferredProvider.trim();
     final resolvedExtId = resolved.extensionId?.trim() ?? '';
-    final orderedExtensions = <Extension>[
-      if (preferredId.isNotEmpty)
-        ...downloadExtensions.where((ext) => ext.id == preferredId),
-      ...downloadExtensions.where(
-        (ext) => ext.id == resolvedExtId && ext.id != preferredId,
-      ),
-      ...downloadExtensions.where(
-        (ext) => ext.id != resolvedExtId && ext.id != preferredId,
-      ),
-    ];
+    final priorityOrder = await _loadProviderPriority();
+    final orderedExtensions = List<Extension>.of(downloadExtensions)
+      ..sort((a, b) {
+        int rank(Extension ext) {
+          if (preferredId.isNotEmpty && ext.id == preferredId) return -2000;
+          if (resolvedExtId.isNotEmpty && ext.id == resolvedExtId) return -1000;
+          final idx = priorityOrder.indexOf(ext.id);
+          return idx >= 0 ? idx : 500;
+        }
+
+        return rank(a).compareTo(rank(b));
+      });
 
     final desiredQuality = await _resolvePreferredQuality(config);
     final attemptPlan = _buildAttemptPlan(
@@ -929,7 +933,7 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
             ? rawMatchedId
             : '');
 
-    for (final attempt in attemptPlan.take(4)) {
+    for (final attempt in attemptPlan.take(orderedExtensions.length + 2)) {
       final downloadService = attempt.extension.id;
       final attemptId = ++_attemptSerial;
       final attemptDir = Directory(
@@ -991,9 +995,16 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
         final result = DownloadResult.fromMap(rawResult);
         final rawFilePath = result.filePath?.trim() ?? '';
         if (!result.success || rawFilePath.isEmpty) {
+          final reason =
+              (rawResult['error'] ??
+                      rawResult['message'] ??
+                      rawResult['error_type'] ??
+                      'unknown error')
+                  .toString()
+                  .trim();
           SmartShuffleDebugLog.instance.log(
             'Resolver',
-            'Attempt $downloadService/${attempt.quality} failed for "${candidate.title}", trying fallback',
+            'Failed $downloadService/${attempt.quality} for "${candidate.title}": $reason',
           );
           continue;
         }
@@ -1066,33 +1077,84 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
     return null;
   }
 
+  Future<List<String>> _loadProviderPriority() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('provider_priority');
+      if (raw == null || raw.isEmpty) return const <String>[];
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return [
+          for (final item in decoded)
+            if (item != null && item.toString().trim().isNotEmpty)
+              item.toString().trim(),
+        ];
+      }
+    } catch (_) {}
+    return const <String>[];
+  }
+
   static List<({Extension extension, String quality})> _buildAttemptPlan({
     required List<Extension> extensions,
     required String desiredQuality,
   }) {
-    const ladder = <String>[
+    const losslessLadder = <String>[
       'HI_RES_LOSSLESS',
       'HI_RES',
       'LOSSLESS',
+      'FLAC',
+      'ALAC_LOSSLESS',
+      'ALAC',
+      'BEST',
       'OPUS_320',
+      'OPUS_256',
+      'OPUS_160',
+      'OPUS',
       'MP3_320',
+      'M4A_320',
+      'M4A_256',
+      'AAC_320',
+      'HIGH',
       'OPUS_128',
     ];
+    const compressedLadder = <String>[
+      'OPUS_320',
+      'OPUS_256',
+      'OPUS_160',
+      'OPUS',
+      'MP3_320',
+      'M4A_320',
+      'M4A_256',
+      'AAC_320',
+      'HIGH',
+      'MP3_128',
+      'OPUS_128',
+      'STANDARD',
+      'LOSSLESS',
+      'FLAC',
+      'BEST',
+    ];
+
     final normalizedDesired = desiredQuality.trim().toUpperCase();
+    final isCompressedTarget =
+        normalizedDesired.contains('OPUS') ||
+        normalizedDesired.contains('MP3') ||
+        normalizedDesired.contains('AAC') ||
+        normalizedDesired.contains('M4A');
+    final baseLadder = isCompressedTarget ? compressedLadder : losslessLadder;
     final qualityOrder = <String>[
       if (normalizedDesired.isNotEmpty) normalizedDesired,
-      for (final tier in ladder)
+      for (final tier in baseLadder)
         if (tier != normalizedDesired) tier,
     ];
 
-    final plan = <({Extension extension, String quality})>[];
-    final seen = <String>{};
+    final perExtension = <({Extension ext, List<String> qualities})>[];
     for (final ext in extensions) {
       final supported = ext.qualityOptions
           .map((q) => q.id.trim().toUpperCase())
           .where((id) => id.isNotEmpty && !_isDolbyQualityId(id))
           .toList(growable: false);
-      final candidates = supported.isEmpty
+      final matched = supported.isEmpty
           ? <String>[
               if (normalizedDesired.isNotEmpty) normalizedDesired else 'LOSSLESS',
               if (normalizedDesired != 'OPUS_320') 'OPUS_320',
@@ -1100,12 +1162,25 @@ class MornyeTrackResolver implements MornyeTrackResolverBridge {
           : <String>[
               for (final q in qualityOrder)
                 if (supported.contains(q)) q,
-              if (plan.isEmpty && supported.isNotEmpty) supported.first,
+              for (final fallback in supported)
+                if (!qualityOrder.contains(fallback)) fallback,
             ];
-      for (final q in candidates.take(2)) {
-        final key = '${ext.id}|$q';
+      if (matched.isNotEmpty) {
+        perExtension.add((ext: ext, qualities: matched));
+      }
+    }
+
+    // Provider-first pass: try the best matching quality on every enabled
+    // provider before retrying secondary compressed tiers.
+    final plan = <({Extension extension, String quality})>[];
+    final seen = <String>{};
+    for (var tierIndex = 0; tierIndex < 2; tierIndex++) {
+      for (final entry in perExtension) {
+        if (tierIndex >= entry.qualities.length) continue;
+        final q = entry.qualities[tierIndex];
+        final key = '${entry.ext.id}|$q';
         if (seen.add(key)) {
-          plan.add((extension: ext, quality: q));
+          plan.add((extension: entry.ext, quality: q));
         }
       }
     }
