@@ -92,6 +92,8 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
   String? _lastPrefetchedTrackKey;
   DateTime? _lastTopUpAttemptAt;
   DateTime? _noMatchBackoffUntil;
+  SmartShuffleCandidate? _anchoredSeedCandidate;
+  bool _preserveAnchorOnNextTrackChange = false;
   int _activeTrackGeneration = 0;
   int _playNowGeneration = 0;
   Future<void>? _prefetchTurnFuture;
@@ -304,6 +306,11 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     _lastPrefetchedTrackKey = null;
     _lastTopUpAttemptAt = null;
     _noMatchBackoffUntil = null;
+    if (_preserveAnchorOnNextTrackChange) {
+      _preserveAnchorOnNextTrackChange = false;
+    } else if (!current.smartShuffle || _anchoredSeedCandidate == null) {
+      _anchoredSeedCandidate = _candidateFromMedia(current);
+    }
     final activeKey = _trackKeyForMedia(current);
     final upcomingKeys = [
       for (final item in upcoming.take(config.prefetchAheadCount))
@@ -337,7 +344,8 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
       return;
     }
     final activeKey = _trackKeyForMedia(current);
-    final needsTopUp = isSmartShuffleActive && upcoming.length < 3;
+    final upcomingSmartCount = upcoming.where((item) => item.smartShuffle).length;
+    final needsTopUp = isSmartShuffleActive && upcomingSmartCount < 3;
     if (_lastPrefetchedTrackKey == activeKey && !needsTopUp) {
       return;
     }
@@ -438,7 +446,8 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
       if (_activeTrackGeneration != trackGen) return;
     }
 
-    final missing = aheadTarget - upcoming.length;
+    final upcomingSmartCount = upcoming.where((item) => item.smartShuffle).length;
+    final missing = aheadTarget - upcomingSmartCount;
     if (missing <= 0) {
       await prefetcher.updatePins(
         activeTrackKey: activeKey,
@@ -449,11 +458,12 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     }
 
     final currentCandidate = _candidateFromMedia(current);
+    final seedCandidate = _anchoredSeedCandidate ?? currentCandidate;
     final recentCandidates = [
       for (final item in recent) _candidateFromMedia(item),
     ];
     final picked = await brain.pickNextTracks(
-      currentTrack: currentCandidate,
+      currentTrack: seedCandidate,
       recentHistory: recentCandidates,
       upcomingQueue: upcomingCandidates,
       config: config,
@@ -539,8 +549,10 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     if (!isSmartShuffleActive || !current.kind.isSong) {
       return const <PlayableMedia>[];
     }
+    final seedCandidate =
+        _anchoredSeedCandidate ?? _candidateFromMedia(current);
     var picked = await brain.pickNextTracks(
-      currentTrack: _candidateFromMedia(current),
+      currentTrack: seedCandidate,
       recentHistory: [for (final item in recent) _candidateFromMedia(item)],
       upcomingQueue: [for (final item in upcoming) _candidateFromMedia(item)],
       config: config,
@@ -550,7 +562,7 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     if (picked.isEmpty) {
       prefetcher.clearFailureCooldown();
       picked = await brain.pickNextTracks(
-        currentTrack: _candidateFromMedia(current),
+        currentTrack: seedCandidate,
         recentHistory: [for (final item in recent) _candidateFromMedia(item)],
         upcomingQueue: [for (final item in upcoming) _candidateFromMedia(item)],
         config: config,
@@ -591,6 +603,13 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
     required int listenedMs,
   }) {
     if (!media.kind.isSong) return;
+    if (skipped && listenedMs < 25000) {
+      // Keep the session anchored on the genuine seed track on quick skips.
+      _preserveAnchorOnNextTrackChange = true;
+    } else if (completed || listenedMs >= 25000) {
+      _preserveAnchorOnNextTrackChange = false;
+      _anchoredSeedCandidate = _candidateFromMedia(media);
+    }
     final kind = completed
         ? TrackFeedbackKind.completed
         : skipped
@@ -772,6 +791,8 @@ class SmartShuffleCoordinator implements SmartShuffleRuntimeBridge {
   ) async {
     await initialize();
     _rememberCandidate(candidate);
+    _preserveAnchorOnNextTrackChange = false;
+    _anchoredSeedCandidate = candidate;
     _setResolvingKeys(<String>[candidate.trackKey], true);
     SmartShuffleDebugLog.instance.log(
       'PlayNow',

@@ -263,6 +263,11 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         tasteProfile: tasteProfile,
       );
       if (vibeAdjust < -5.0) continue;
+      final popularityBias = _popularityAndAntiFillerBias(
+        candidate,
+        currentTrack: currentTrack,
+        discoveryLevel: config.discoveryLevel,
+      );
       // Session context dominates (~85%); all-time history is a ~15% tie-breaker.
       final sessionScore =
           (entry.graphScore * 0.55 + sessionResonance * 0.45) * 0.85;
@@ -272,7 +277,8 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
           historyTieBreaker +
           availabilityBonus +
           sanity +
-          vibeAdjust;
+          vibeAdjust +
+          popularityBias;
       final reason =
           candidate.reason ??
           _defaultReason(
@@ -285,8 +291,27 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
 
     scored.sort((a, b) => b.score.compareTo(a.score));
 
-    // Optional BYOK AI primary vibe generator & reranker.
+    // Optional BYOK AI primary vibe generator & reranker with live web grounding.
     if (config.aiProvider != AiProviderType.none) {
+      final extensionSamples = <String>[
+        for (final c in scored)
+          if (c.origin == CandidateOrigin.extension &&
+              !c.extra.containsKey('graphSources'))
+            '${c.title} - ${c.artist}',
+      ].take(6).toList(growable: false);
+      final webContext = (config.allowRemoteDiscovery && currentTrack != null)
+          ? await _graphSource.fetchSeedWebContext(
+              artist: currentTrack.artist,
+              title: currentTrack.title,
+              isrc: currentTrack.isrc,
+              extensionRelated: extensionSamples,
+            )
+          : <String, Object?>{
+              if (extensionSamples.isNotEmpty)
+                'extensionRelated': extensionSamples,
+            };
+      final todayVibe = _tasteProfiler.todayVibeTracks(limit: 6, at: now);
+
       final hydrated = await _aiCurator.rerankAndExpandCandidates(
         currentTrack: currentTrack,
         candidates: scored,
@@ -301,6 +326,8 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
           ...excludedSongKeys,
         },
         vibeSteering: vibeSteering,
+        webContext: webContext,
+        todayVibe: todayVibe,
       );
       scored = await _postFilterAndGroundAiPicks(
         hydrated,
@@ -564,6 +591,52 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       }
     }
     return candidate;
+  }
+
+  static double _popularityAndAntiFillerBias(
+    SmartShuffleCandidate candidate, {
+    required SmartShuffleCandidate? currentTrack,
+    required double discoveryLevel,
+  }) {
+    // Deep Explore seeks obscure deep cuts; Familiar & Balanced favor popular,
+    // high-replay songs and penalize obscure background/OST filler.
+    if (discoveryLevel > 0.67) return 0.0;
+    final scale = (1.0 - discoveryLevel / 0.70).clamp(0.35, 1.0);
+    var bias = 0.0;
+
+    final rank = (candidate.extra['deezerRank'] as num?)?.toInt();
+    if (rank != null && rank > 0) {
+      if (rank >= 500000) {
+        bias += 0.14 * scale;
+      } else if (rank >= 200000) {
+        bias += 0.08 * scale;
+      } else if (rank < 80000) {
+        bias -= 0.12 * scale;
+      }
+    }
+
+    const fillerWords = <String>[
+      'soundtrack',
+      'original score',
+      'motion picture',
+      ' ost',
+      'bgm',
+      'instrumental version',
+      'karaoke',
+    ];
+    final seedText =
+        '${currentTrack?.title ?? ''} ${currentTrack?.album ?? ''} ${currentTrack?.genre ?? ''}'
+            .toLowerCase();
+    final isSeedScore = fillerWords.any(seedText.contains);
+    if (!isSeedScore) {
+      final candText =
+          '${candidate.title} ${candidate.album} ${candidate.genre ?? ''}'
+              .toLowerCase();
+      if (fillerWords.any(candText.contains)) {
+        bias -= 0.22 * scale;
+      }
+    }
+    return bias;
   }
 
   static double _vibeSteeringAdjustment(

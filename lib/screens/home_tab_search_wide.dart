@@ -685,6 +685,11 @@ class _SearchSongCoverCell extends ConsumerWidget {
           ),
         );
     final hasCover = track.coverUrl?.isNotEmpty == true;
+    final isPlayNowBuffering = ref.watch(
+      smartShuffleResolvingKeysProvider.select(
+        (keys) => keys.contains(candidateFromTrack(track).trackKey),
+      ),
+    );
     // The Library grids' cover corners.
     final radius = BorderRadius.circular(mornye ? 8 : 12);
 
@@ -768,12 +773,29 @@ class _SearchSongCoverCell extends ConsumerWidget {
                     PositionedDirectional(
                       start: 4,
                       bottom: 4,
-                      child: PreviewButton(
-                        track: track,
-                        size: 28,
-                        dense: isDesktopPlatform,
-                        overArtwork: true,
-                      ),
+                      child: isPlayNowBuffering
+                          ? const DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.black54,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Padding(
+                                padding: EdgeInsets.all(6),
+                                child: SizedBox.square(
+                                  dimension: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : PreviewButton(
+                              track: track,
+                              size: 28,
+                              dense: isDesktopPlatform,
+                              overArtwork: true,
+                            ),
                     ),
                     if (isInLocalLibrary)
                       const PositionedDirectional(

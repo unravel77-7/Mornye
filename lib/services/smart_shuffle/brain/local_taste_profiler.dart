@@ -53,8 +53,8 @@ class _AffinityRecord {
 
   double decayedScore(int nowMs) {
     final ageDays = math.max(0.0, (nowMs - updatedAtMs) / 86400000.0);
-    // 30-day half-life keeps recent taste responsive while retaining favorites.
-    return score * math.pow(0.5, ageDays / 30.0);
+    // 7-day half-life adapts quickly to today's/this week's vibe while retaining favorites.
+    return score * math.pow(0.5, ageDays / 7.0);
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -177,6 +177,30 @@ class LocalTasteProfiler {
   /// Current time-of-day bucket.
   TimeOfDayBucket currentTimeBucket([DateTime? at]) =>
       TimeOfDayBucket.fromDateTime(at ?? _now());
+
+  /// Returns up to [limit] positively engaged tracks from the last 24 hours
+  /// so AI and session logic know today's evolving vibe.
+  List<String> todayVibeTracks({int limit = 6, DateTime? at}) {
+    if (_recentHistory.isEmpty || limit <= 0) return const <String>[];
+    final cutoffMs = (at ?? _now())
+        .subtract(const Duration(hours: 24))
+        .millisecondsSinceEpoch;
+    final seen = <String>{};
+    final out = <String>[];
+    for (final item in _recentHistory) {
+      if (item.occurredAtMs < cutoffMs) continue;
+      if (item.kind == TrackFeedbackKind.dismissed ||
+          item.kind == TrackFeedbackKind.skipped) {
+        continue;
+      }
+      final label = item.displayLabel.trim();
+      final key = normalizeLookupText(label);
+      if (key.isEmpty || !seen.add(key)) continue;
+      out.add(label);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
 
   /// Exposes read-only snapshot of blacklisted track keys/song keys.
   Set<String> get blacklistedTracks =>

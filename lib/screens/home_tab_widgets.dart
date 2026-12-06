@@ -348,8 +348,23 @@ class _TrackItemWithStatus extends ConsumerWidget {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                     )
-                  else
-                    PreviewButton(track: track),
+                  else ...[
+                    if (ref.read(playerUiEnabledProvider))
+                      AppIconButton(
+                        tooltip: 'Play with temp cache',
+                        iconSize: 22,
+                        icon: AppIcon(
+                          (isInHistory || isInLocalLibrary)
+                              ? Icons.play_arrow_rounded
+                              : Icons.play_circle_outline,
+                          color: colorScheme.primary,
+                        ),
+                        onPressed: () =>
+                            unawaited(playTrackNowViaTempCache(context, ref, track)),
+                      )
+                    else
+                      PreviewButton(track: track),
+                  ],
                   TrackCollectionQuickActions(
                     track: track,
                     hasLocalPlaybackCandidate: isInHistory || isInLocalLibrary,

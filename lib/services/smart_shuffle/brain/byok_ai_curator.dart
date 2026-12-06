@@ -235,6 +235,8 @@ class ByokAiCurator {
     Set<String> blockedArtists = const <String>{},
     Set<String> blockedSongKeys = const <String>{},
     String vibeSteering = '',
+    Map<String, Object?> webContext = const <String, Object?>{},
+    List<String> todayVibe = const <String>[],
   }) async {
     if ((candidates.isEmpty && currentTrack == null) || count <= 0) {
       return const <SmartShuffleCandidate>[];
@@ -279,9 +281,13 @@ class ByokAiCurator {
         'Anchor 85% to the currentTrack and active session subgenre, '
         'language, energy, and micro-vibe (e.g. hyperpop, glitchcore, '
         'slowed+reverb, phonk, Punjabi/Hindi, anime piano). '
-        'Use all-time tasteProfile only as a gentle 15% tie-breaker and NEVER '
-        'bleed unrelated languages, genres, or spoken-word/documentary tracks '
+        'Use all-time tasteProfile and todayVibe only as a 15% tie-breaker '
+        'and NEVER bleed unrelated languages, genres, or spoken-word tracks '
         'into the session. '
+        'Prefer widely loved, high-replay tracks matching the webContext '
+        '(BPM, popularityRank, tags, relatedArtists, extensionRelated) over '
+        'obscure soundtrack filler unless discoveryMode is Deep Explore or '
+        'the seed itself is OST/instrumental. '
         'Generate 8 to 12 fresh vibe-matched discovery tracks (mixing core '
         'peers, fresh unplayed artists in the exact same lane, and gentle '
         'smooth drift) AND score/rerank any fitting candidates. '
@@ -302,6 +308,8 @@ class ByokAiCurator {
           'artist': currentTrack.artist,
           if (currentTrack.genre != null) 'genre': currentTrack.genre,
         },
+      if (webContext.isNotEmpty) 'webContext': webContext,
+      if (todayVibe.isNotEmpty) 'todayVibe': todayVibe.take(6).toList(),
       if (recentHistory.isNotEmpty)
         'sessionHistory': [
           for (final item in recentHistory.take(6))

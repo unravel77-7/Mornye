@@ -2450,8 +2450,10 @@ class MusicPlayerHandler extends BaseAudioHandler
     unawaited(_persistSession(position: playbackState.value.position));
   }
 
-  /// Appends pre-verified Smart Shuffle tracks to the end of the queue without
-  /// modifying permanent library tables.
+  /// Weaves pre-verified Smart Shuffle tracks right up next after the active
+  /// song (and any contiguous Smart Shuffle items already ahead) so starting a
+  /// Library album/playlist immediately blends Smart Shuffle without making the
+  /// user wait through dozens of downloaded songs. At queue end this appends.
   Future<void> enqueueSmartShuffle(List<PlayableMedia> items) async {
     if (_disposed || items.isEmpty) return;
     final existingSources = <String>{for (final item in _media) item.source};
@@ -2461,8 +2463,17 @@ class MusicPlayerHandler extends BaseAudioHandler
     ];
     if (added.isEmpty) return;
     final queued = [for (final item in added) _toMediaItem(item)];
-    _media.addAll(added);
-    _queueItems.addAll(queued);
+    var insertAt = _index >= 0 ? _index + 1 : _media.length;
+    while (insertAt < _media.length && _media[insertAt].smartShuffle) {
+      insertAt++;
+    }
+    if (insertAt >= _media.length) {
+      _media.addAll(added);
+      _queueItems.addAll(queued);
+    } else {
+      _media.insertAll(insertAt, added);
+      _queueItems.insertAll(insertAt, queued);
+    }
     _originalQueueOrder?.addAll(queued);
     _markSessionQueueChanged();
     queue.add(List<MediaItem>.unmodifiable(_queueItems));

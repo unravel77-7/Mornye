@@ -141,6 +141,119 @@ class DeezerListenBrainzSource {
     return _parseDeezerArtistList(decoded['data']);
   }
 
+  /// Fetches a compact live web-grounding summary (Deezer BPM/popularity rank,
+  /// related artists, MusicBrainz genres/tags, and extension hints) for [artist]
+  /// and [title] so BYOK AI receives rich, up-to-date vibe context.
+  Future<Map<String, Object?>> fetchSeedWebContext({
+    required String artist,
+    required String title,
+    String? isrc,
+    List<String> extensionRelated = const <String>[],
+  }) async {
+    final cleanArtist = artist.trim();
+    final cleanTitle = title.trim();
+    if (cleanArtist.isEmpty && extensionRelated.isEmpty) {
+      return const <String, Object?>{};
+    }
+
+    final context = <String, Object?>{};
+    if (extensionRelated.isNotEmpty) {
+      context['extensionRelated'] = extensionRelated.take(6).toList();
+    }
+    if (cleanArtist.isEmpty) return context;
+
+    try {
+      String? dzTrackId;
+      String? dzArtistId;
+      int? rank;
+
+      if (isrc != null && isrc.trim().isNotEmpty) {
+        final byIsrc = await fetchTrackByIsrc(isrc);
+        if (byIsrc != null) {
+          dzTrackId = byIsrc.providerTrackId;
+          dzArtistId = byIsrc.extra['deezerArtistId']?.toString();
+          rank = (byIsrc.extra['deezerRank'] as num?)?.toInt();
+        }
+      }
+      if (dzTrackId == null && cleanTitle.isNotEmpty) {
+        final hits = await searchTracks('$cleanArtist $cleanTitle', limit: 2);
+        if (hits.isNotEmpty) {
+          dzTrackId = hits.first.providerTrackId;
+          dzArtistId ??= hits.first.extra['deezerArtistId']?.toString();
+          rank ??= (hits.first.extra['deezerRank'] as num?)?.toInt();
+        }
+      }
+
+      final detailFuture = dzTrackId != null
+          ? _getJsonMap(
+              'dz:track_detail:$dzTrackId',
+              Uri.parse('$_deezerBase/track/${Uri.encodeComponent(dzTrackId)}'),
+            )
+          : Future<Map<String, dynamic>?>.value(null);
+      final relatedFuture = dzArtistId != null
+          ? fetchArtistRelated(dzArtistId, limit: 6)
+          : Future<List<SimilarArtistResult>>.value(
+              const <SimilarArtistResult>[],
+            );
+      final mbFuture = _fetchMusicBrainzTags(cleanArtist);
+
+      final (detail, relatedArtists, mbTags) = await (
+        detailFuture,
+        relatedFuture,
+        mbFuture,
+      ).wait.timeout(const Duration(seconds: 4));
+
+      final bpm = (detail?['bpm'] as num?)?.round();
+      if (bpm != null && bpm > 0) context['bpm'] = bpm;
+      final detailRank = (detail?['rank'] as num?)?.toInt() ?? rank;
+      if (detailRank != null && detailRank > 0) {
+        context['popularityRank'] = detailRank;
+      }
+      if (relatedArtists.isNotEmpty) {
+        context['relatedArtists'] = [
+          for (final a in relatedArtists.take(6)) a.name,
+        ];
+      }
+      if (mbTags.isNotEmpty) {
+        context['tags'] = mbTags.take(6).toList();
+      }
+    } catch (_) {}
+    return context;
+  }
+
+  Future<List<String>> _fetchMusicBrainzTags(String artist) async {
+    final escaped = artist.trim().replaceAll('"', '');
+    if (escaped.isEmpty) return const <String>[];
+    final uri = Uri.parse('$_musicBrainzBase/artist/').replace(
+      queryParameters: <String, String>{
+        'query': 'artist:"$escaped"',
+        'fmt': 'json',
+        'limit': '1',
+      },
+    );
+    final decoded = await _getJsonMap(
+      'mb:tags:${normalizeLookupText(artist)}',
+      uri,
+    );
+    final artists = decoded?['artists'];
+    if (artists is! List || artists.isEmpty || artists.first is! Map) {
+      return const <String>[];
+    }
+    final first = (artists.first as Map<Object?, Object?>).cast<String, dynamic>();
+    final rawTags = first['tags'];
+    if (rawTags is! List) return const <String>[];
+    final tags = rawTags
+        .whereType<Map<Object?, Object?>>()
+        .map((t) => (
+          name: t['name']?.toString().trim() ?? '',
+          count: (t['count'] as num?)?.toInt() ?? 0,
+        ))
+        .where((t) => t.name.isNotEmpty)
+        .toList()
+      ..sort((a, b) => b.count.compareTo(a.count));
+    return [for (final t in tags.take(6)) t.name];
+  }
+
   /// Fetches artist radio tracks via Deezer `/artist/{id}/radio`.
   Future<List<SmartShuffleCandidate>> fetchArtistRadio(
     String artistId, {
