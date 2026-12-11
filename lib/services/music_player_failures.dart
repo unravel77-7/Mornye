@@ -68,6 +68,13 @@ class _MusicFailures {
           )) {
         return;
       }
+      final smart = handler._runtime.smartShuffle;
+      if (smart != null &&
+          (media.smartShuffle ||
+              media.source.startsWith('smart_shuffle:') ||
+              smart.isTempCachedSourcePath(resolved))) {
+        smart.markMediaFailed(media);
+      }
       handler._reportPlaybackError(player, error, stack);
     } finally {
       if (_checkingGeneration == generation) _checkingGeneration = null;

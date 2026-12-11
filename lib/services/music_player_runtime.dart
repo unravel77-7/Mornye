@@ -112,6 +112,13 @@ abstract interface class SmartShuffleRuntimeBridge {
 
   Future<String?> resolvePlayableSourceForMedia(PlayableMedia media);
 
+  Future<String?> recoverUnplayableSource(
+    PlayableMedia media,
+    String failedPath,
+  );
+
+  bool isTempCachedSourcePath(String? path);
+
   void markMediaFailed(PlayableMedia media);
 }
 

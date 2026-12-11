@@ -15,17 +15,22 @@ class AppInfo {
   static String versionLabel({bool debug = kDebugMode}) =>
       debug ? 'Internal' : version;
 
-  static const String appName = 'Mornye';
+  static const String appName = 'MornyeXShuffle';
   static const String license = 'LGPL-3.0-only';
   static const String copyright = '© 2026 Zarz Eleutherius';
 
   static const String mobileAuthor = 'zarzet';
+  static const String forkMaintainer = 'unravel77-7';
 
-  static const String githubRepo = 'mornyeapp/Mornye';
+  static const String upstreamGithubRepo = 'mornyeapp/Mornye';
+  static const String upstreamGithubUrl =
+      'https://github.com/$upstreamGithubRepo';
+
+  static const String githubRepo = 'unravel77-7/Mornye';
   static const String githubUrl = 'https://github.com/$githubRepo';
 
-  /// Desktop packages are published here; the source stays in [githubRepo].
-  static const String desktopGithubRepo = 'mornyeapp/Mornye-Desktop';
+  /// Fork releases (mobile + desktop) are published in [githubRepo].
+  static const String desktopGithubRepo = 'unravel77-7/Mornye';
   // The server keeps the endpoint name from before the rename.
   static const String remoteConfigApiUrl =
       'https://api.zarz.moe/v1/spotiflac-mobile/config';

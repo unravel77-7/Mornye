@@ -136,6 +136,8 @@ abstract interface class MornyeTrackResolverBridge {
     required TempTrackCacheInterface cache,
     required SmartShuffleConfig config,
     bool raceFastest = false,
+    bool preferCompressedFallback = false,
+    Set<String> excludedAttemptKeys = const <String>{},
     bool Function()? isCancelled,
   });
 
@@ -145,4 +147,8 @@ abstract interface class MornyeTrackResolverBridge {
     required TempTrackCacheInterface cache,
     required SmartShuffleConfig config,
   });
+
+  /// Cancels any active background lookahead downloads immediately (for example
+  /// so a user-tapped Play Now track gets full bandwidth).
+  void cancelBackgroundDownloads();
 }

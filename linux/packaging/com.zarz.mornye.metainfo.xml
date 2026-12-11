@@ -4,10 +4,10 @@
   <id>com.zarz.mornye</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LGPL-3.0-only</project_license>
-  <name>Mornye</name>
-  <summary>Play, organize and download your music library</summary>
+  <name>MornyeXShuffle</name>
+  <summary>Play, organize and download your music library with Smart Shuffle 2.0</summary>
   <developer id="io.github.zarzet">
-    <name>zarzet</name>
+    <name>zarzet (original Mornye) · fork by unravel77-7</name>
   </developer>
   <description>
     <p>
@@ -25,8 +25,8 @@
   <provides>
     <binary>mornye</binary>
   </provides>
-  <url type="homepage">https://github.com/mornyeapp/Mornye</url>
-  <url type="bugtracker">https://github.com/mornyeapp/Mornye/issues</url>
+  <url type="homepage">https://github.com/unravel77-7/Mornye</url>
+  <url type="bugtracker">https://github.com/unravel77-7/Mornye/issues</url>
   <url type="translate">https://crowdin.com/project/mornye</url>
   <categories>
     <category>AudioVideo</category>

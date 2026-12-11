@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mornye/constants/app_info.dart';
 import 'package:mornye/services/desktop_updater.dart';
 import 'package:mornye/services/update_checker.dart';
 
@@ -226,7 +227,7 @@ void main() {
     );
 
     test(
-      'desktop reads the desktop repository, Android the main one',
+      'desktop and Android read their configured repositories',
       () async {
         final requested = <Uri>[];
         UpdateChecker recording(UpdateHost host) => UpdateChecker(
@@ -240,19 +241,20 @@ void main() {
         await recording(_appImageHost).checkForUpdate();
         await recording(UpdateHost.android).checkForUpdate();
         expect(requested.map((url) => url.path), [
-          '/repos/mornyeapp/Mornye-Desktop/releases',
-          '/repos/mornyeapp/Mornye/releases',
+          '/repos/${AppInfo.desktopGithubRepo}/releases',
+          '/repos/${AppInfo.githubRepo}/releases',
         ]);
       },
     );
 
     test(
-      'a main repository list saved before the split is not reused',
+      'a release list cached from a different repo is not reused',
       () async {
-        // Saved by an earlier desktop build, which read the main repository.
+        // Saved by an upstream build from a different repository.
         SharedPreferences.setMockInitialValues({
           'update_checker_releases_json': jsonEncode([release()]),
           'update_checker_releases_etag': '"main"',
+          'update_checker_releases_repo': AppInfo.upstreamGithubRepo,
         });
         final headers = <Map<String, String>>[];
         final offline = UpdateChecker(

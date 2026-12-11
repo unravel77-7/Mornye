@@ -127,7 +127,10 @@ class SmartShuffleCandidate {
     required String title,
     required String artist,
   }) {
-    String cleanTitle = title.trim().toLowerCase();
+    final hyphenPattern = RegExp(
+      r'[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uFE58\uFE63\uFF0D]',
+    );
+    String cleanTitle = title.replaceAll(hyphenPattern, '-').trim().toLowerCase();
     cleanTitle = cleanTitle.replaceAllMapped(_decorativeBracketPattern, (m) {
       final segment = m.group(0) ?? '';
       return _distinctVariantPattern.hasMatch(segment) ? ' $segment ' : ' ';
@@ -470,12 +473,16 @@ class SmartShuffleConfig {
     this.preferredProvider = '',
     this.wifiQuality = defaultWifiQuality,
     this.mobileQuality = defaultMobileQuality,
+    this.prioritizeLovedTracks = true,
+    this.customSeedPreferences = const <String>[],
+    this.blockedArtists = const <String>[],
+    this.ignoredVerificationExtensions = const <String>[],
   });
 
   static const int defaultMaxCacheBytes = 600 * 1024 * 1024;
   static const int defaultCacheSoftMarginBytes = 20 * 1024 * 1024;
   static const double defaultPrefetchThreshold = 0.05;
-  static const int defaultPrefetchAheadCount = 4;
+  static const int defaultPrefetchAheadCount = 6;
   static const int defaultAiTimeoutMs = 15000;
   static const double defaultDiscoveryLevel = 0.5;
   static const String defaultWifiQuality = 'LOSSLESS';
@@ -525,6 +532,19 @@ class SmartShuffleConfig {
   /// Preferred quality ID when connected via Mobile Data.
   final String mobileQuality;
 
+  /// Whether matching Loved tracks / Favorite artists from Mornye collections
+  /// are boosted into matching Smart Shuffle sessions.
+  final bool prioritizeLovedTracks;
+
+  /// User-defined favorite artists or songs to weave into matching sessions.
+  final List<String> customSeedPreferences;
+
+  /// User-defined artists to exclude from Smart Shuffle suggestions.
+  final List<String> blockedArtists;
+
+  /// Extensions permanently skipped when unverified in Smart Shuffle.
+  final List<String> ignoredVerificationExtensions;
+
   String get discoveryLabel => switch (discoveryLevel) {
     < 0.34 => 'Familiar',
     <= 0.67 => 'Balanced',
@@ -563,6 +583,10 @@ class SmartShuffleConfig {
     String? preferredProvider,
     String? wifiQuality,
     String? mobileQuality,
+    bool? prioritizeLovedTracks,
+    List<String>? customSeedPreferences,
+    List<String>? blockedArtists,
+    List<String>? ignoredVerificationExtensions,
   }) {
     return SmartShuffleConfig(
       mode: mode ?? this.mode,
@@ -583,13 +607,20 @@ class SmartShuffleConfig {
       preferredProvider: preferredProvider ?? this.preferredProvider,
       wifiQuality: wifiQuality ?? this.wifiQuality,
       mobileQuality: mobileQuality ?? this.mobileQuality,
+      prioritizeLovedTracks:
+          prioritizeLovedTracks ?? this.prioritizeLovedTracks,
+      customSeedPreferences:
+          customSeedPreferences ?? this.customSeedPreferences,
+      blockedArtists: blockedArtists ?? this.blockedArtists,
+      ignoredVerificationExtensions:
+          ignoredVerificationExtensions ?? this.ignoredVerificationExtensions,
     );
   }
 
   /// Serializes non-secret fields only. API keys must be persisted separately
   /// in `FlutterSecureStorage`.
   Map<String, dynamic> toJson() => <String, dynamic>{
-    'configVersion': 2,
+    'configVersion': 3,
     'mode': mode.name,
     'aiProvider': aiProvider.name,
     'aiModel': aiModel,
@@ -604,6 +635,12 @@ class SmartShuffleConfig {
     'preferredProvider': preferredProvider,
     'wifiQuality': wifiQuality,
     'mobileQuality': mobileQuality,
+    'prioritizeLovedTracks': prioritizeLovedTracks,
+    if (customSeedPreferences.isNotEmpty)
+      'customSeedPreferences': customSeedPreferences,
+    if (blockedArtists.isNotEmpty) 'blockedArtists': blockedArtists,
+    if (ignoredVerificationExtensions.isNotEmpty)
+      'ignoredVerificationExtensions': ignoredVerificationExtensions,
   };
 
   factory SmartShuffleConfig.fromJson(
@@ -637,7 +674,7 @@ class SmartShuffleConfig {
     var aheadCount =
         (json['prefetchAheadCount'] as num?)?.toInt() ??
         defaultPrefetchAheadCount;
-    // Migrate v1 75%/2-track defaults to v2 5%/4-track rolling lookahead.
+    // Migrate v1/v2 defaults cleanly up to 5%/6-track rolling lookahead.
     if (configVersion < 2) {
       if ((threshold - 0.75).abs() < 0.001) {
         threshold = defaultPrefetchThreshold;
@@ -645,6 +682,8 @@ class SmartShuffleConfig {
       if (aheadCount < 3) {
         aheadCount = defaultPrefetchAheadCount;
       }
+    } else if (configVersion < 3 && aheadCount <= 4) {
+      aheadCount = defaultPrefetchAheadCount;
     }
     return SmartShuffleConfig(
       mode: mode,
@@ -677,6 +716,16 @@ class SmartShuffleConfig {
       mobileQuality: json['mobileQuality']?.toString().isNotEmpty == true
           ? json['mobileQuality'].toString()
           : defaultMobileQuality,
+      prioritizeLovedTracks: json['prioritizeLovedTracks'] != false,
+      customSeedPreferences: List<String>.unmodifiable(
+        _stringList(json['customSeedPreferences']),
+      ),
+      blockedArtists: List<String>.unmodifiable(
+        _stringList(json['blockedArtists']),
+      ),
+      ignoredVerificationExtensions: List<String>.unmodifiable(
+        _stringList(json['ignoredVerificationExtensions']),
+      ),
     );
   }
 }

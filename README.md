@@ -1,53 +1,149 @@
 <div align="center">
 
+<h1>MornyeXShuffle</h1>
+
+<p><b>Community Fork of <a href="https://github.com/mornyeapp/Mornye">Mornye</a> by <a href="https://github.com/zarzet">zarzet</a></b><br>
+Upgraded with Smart Shuffle 2.0 (2-by-2 pre-buffering, Loved sync, BYOK AI curation, vibe pivot) and automatic VPN/Wi-Fi playback recovery.<br>
+Fork maintained by <a href="https://github.com/unravel77-7"><b>unravel77-7</b></a>.</p>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo/svg/mornye-lockup-horizontal-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/brand/logo/svg/mornye-lockup-horizontal-light.svg">
-  <img alt="Mornye" src="assets/brand/logo/svg/mornye-lockup-horizontal-light.svg" width="400" height="auto">
+  <img alt="MornyeXShuffle" src="assets/brand/logo/svg/mornye-lockup-horizontal-light.svg" width="400" height="auto">
 </picture>
-
-<p align="center">
-  <a href="https://trendshift.io/repositories/25971" target="_blank">
-    <img src="https://trendshift.io/api/badge/repositories/25971" alt="Mornye | Trendshift" width="250" height="55">
-  </a>
-  <a href="https://fmhy.net/mobile#android-audio" target="_blank">
-    <img src="assets/readme/featured-on-fmhy.svg" alt="Featured on FMHY" height="55">
-  </a>
-</p>
 
 </div>
 
+> [!IMPORTANT]
+> ### Full Credits & Gratitude to the Original Creators
+> **MornyeXShuffle** is built directly on top of **[Mornye](https://github.com/mornyeapp/Mornye)** created by **[zarzet](https://github.com/zarzet)** (`© 2026 Zarz Eleutherius`), together with **Amonoman**, **Ruubiiiii**, contributors, Crowdin translators, and the API providers listed at the bottom of this page. Huge thanks to them for making such an incredible open-source player!
+>
+> This fork follows the exact same **GNU LGPL-3.0-only** license ([LICENSE](LICENSE)) and is an unofficial community fork, not endorsed by or affiliated with `mornyeapp`.
+
 <p align="center">
-  <a href="https://github.com/mornyeapp/Mornye/releases/latest">
+  <a href="https://github.com/unravel77-7/Mornye/releases">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/readme/badges/badge-release-dark.svg">
-      <img alt="Download the latest release" src="assets/readme/badges/badge-release-light.svg" height="56">
+      <img alt="Download MornyeXShuffle releases" src="assets/readme/badges/badge-release-light.svg" height="56">
     </picture>
   </a>
-  <a href="https://crowdin.com/project/mornye">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/badges/badge-crowdin-dark.svg">
-      <img alt="Help translate on Crowdin" src="assets/readme/badges/badge-crowdin-light.svg" height="56">
-    </picture>
+  <a href="https://github.com/unravel77-7/Mornye/issues">
+    <img alt="Report issues on GitHub" src="https://img.shields.io/badge/Report%20Issues-GitHub%20Issues-blue?style=for-the-badge" height="40">
   </a>
 </p>
 
-<p align="center">
-  <a href="https://t.me/mornyeupdates">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/badges/badge-telegram-channel-dark.svg">
-      <img alt="Telegram channel" src="assets/readme/badges/badge-telegram-channel-light.svg" height="56">
-    </picture>
-  </a>
-  <a href="https://t.me/mornyecommunity">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/badges/badge-telegram-community-dark.svg">
-      <img alt="Telegram community" src="assets/readme/badges/badge-telegram-community-light.svg" height="56">
-    </picture>
-  </a>
-</p>
+---
 
-## <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/sections/section-screenshots-dark.svg"><img src="assets/readme/sections/section-screenshots-light.svg" height="32" align="top" alt=""></picture> Screenshots
+## Quick Start Guide (Easy Step-by-Step)
+
+Follow these 5 simple steps to install **MornyeXShuffle**, enable extensions, and get smooth Spotify-style Smart Shuffle on Android or Linux.
+
+### 1. Download & Install Safely
+
+Download only from the official **[MornyeXShuffle Releases](https://github.com/unravel77-7/Mornye/releases)** page (`unravel77-7/Mornye`) and verify files against `SHA256SUMS.txt` attached to each release.
+
+* **Android (`.apk`, arm64-v8a):**
+  1. Download `app-release.apk` (or `app-arm64-v8a-release.apk`) from Releases and tap to install (allow **Install unknown apps** if asked).
+  2. `MornyeXShuffle` uses its own app ID (`com.unravel77.mornyexshuffle`), so it installs cleanly alongside official Mornye without deleting your library.
+  3. Because this is a new independent open-source build signed by the fork maintainer, **Google Play Protect** may show *"Unrecognized developer"* on first install — tap **More details → Install anyway** after checking `SHA256SUMS.txt` if desired.
+* **Linux (`x86_64` `.AppImage`):**
+  1. Download `MornyeXShuffle-...-linux-x86_64.AppImage` from Releases.
+  2. Right-click the file → **Properties** → enable **Allow executing file as program** (or run `chmod +x MornyeXShuffle-*.AppImage` in terminal).
+  3. Double-click to run!
+  4. **Fedora KDE / Linux keyring fix (`secret_service_get_sync: The name is not activatable`):** If adding an extension repo shows that red keyring error on KDE/minimal Linux:
+     * **Recommended (encrypted):** Install GNOME Keyring (`sudo dnf install -y gnome-keyring gnome-keyring-pam` on Fedora), log out and log back in.
+     * **Quick alternative:** Open **Settings → Extensions** and turn on **Use unsecured extension storage** *(warning: this stores extension tokens unencrypted on your disk — prefer installing `gnome-keyring` when possible)*.
+
+> [!WARNING]
+> **Do NOT Update Using Upstream External APKs/Builds:** Never install updates from external `mornyeapp/Mornye` downloads over your testing workflow thinking it updates this fork — upstream builds do not contain **MornyeXShuffle** changes. Always check **[unravel77-7/Mornye Releases](https://github.com/unravel77-7/Mornye/releases)** for fork updates.
+
+---
+
+### 2. Add the Extension Repository URL & Enable All Providers
+
+To search, stream, and resolve tracks automatically, install the community extensions first:
+
+1. Open **MornyeXShuffle** → go to the **Repo** tab (bottom bar).
+2. Tap **+ Add Repository**.
+3. Copy and paste this **exact URL** and tap **Add Repository**:
+   ```text
+   https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/main/registry.json
+   ```
+4. Once the extension list loads, install the music download/search extensions you want (such as YouTube Music / Spotiflac, JioSaavn, SoundCloud, etc.).
+5. **Enable all installed providers & set fallback to Auto:**
+   * Go to **Settings → Extensions → Provider Priority** and make sure your installed extensions are **enabled / turned on**.
+   * Go to **Settings → Smart Shuffle → Preferred Source** and leave it on **Auto (All enabled providers)**.
+   * *Why this matters:* If one service fails, misses a track, or asks for browser verification, Smart Shuffle automatically tries the next enabled provider without stopping your music!
+
+---
+
+### 3. Optional AI Setup: How to Add a Free Groq or Google Gemini API Key
+
+Smart Shuffle works immediately in **Zero-Key Mode** (100% local taste profiling + public Deezer & ListenBrainz metadata, no key needed).
+For even sharper queue ordering, vibe matching, and genre transitions, you can add a **free personal API key** (stored encrypted on your device only via `FlutterSecureStorage` — never uploaded or shared):
+
+#### Option A — Groq (Free & Fastest — often searched as "Grok")
+> [!NOTE]
+> Use **GroqCloud (`console.groq.com`)**, **not** xAI Grok. Groq provides super-fast free inference that works great for Smart Shuffle!
+
+1. Visit **[console.groq.com](https://console.groq.com)** and sign in with Google/GitHub.
+2. Open **API Keys** → click **Create API Key** → name it (e.g. `MornyeXShuffle`) → **Copy** the key (`gsk_...`).
+3. Open **MornyeXShuffle → Settings → Smart Shuffle → BYOK AI Curator → AI Provider**.
+4. Choose **Groq (Free)**.
+5. Pick a preset model (**`openai/gpt-oss-120b`** default, or **`openai/gpt-oss-20b`** if you hit free-tier rate limits).
+6. Tap the **Paste icon** inside the **API Key** box, then tap **Test Key** until you see a green verified message.
+
+#### Option B — Google Gemini (Free AI Studio Tier)
+1. Visit **[aistudio.google.com](https://aistudio.google.com)** and sign in with your Google account.
+2. Click **Get API key** → **Create API key** → **Copy** the key (`AIza...`).
+3. Open **MornyeXShuffle → Settings → Smart Shuffle → BYOK AI Curator → AI Provider**.
+4. Choose **Google Gemini (Free)** and pick a model (such as **`gemini-3.8-flash`** or **`gemini-3.5-flash-lite`** if one hits quota).
+5. Tap the **Paste icon** in the **API Key** box, then tap **Test Key** to verify it works.
+
+*(If any free AI key hits a temporary rate limit `HTTP 429`, Smart Shuffle automatically falls back to local scoring cleanly — your music never stops!)*
+
+---
+
+### 4. How Smart Shuffle Settings Work ("Discovery & Dilution" & More)
+
+Here is what every toggle inside **Settings → Smart Shuffle** actually does in plain English:
+
+* **Discovery & Dilution (`0%` Familiar ↔ `50%` Balanced ↔ `100%` Deep Explore):**
+  * **Familiar (`0% – 25%`):** Keeps queues close to the current artist, soundtrack/album vibe, and tracks you know best.
+  * **Balanced (`50%`, recommended):** Mixes top hits + **❤️ Loved tracks** with similar fresh discoveries.
+  * **Deep Explore / High Dilution (`75% – 100%`):** "Dilutes" familiar repeats so you hear far more **new artists & deep cuts** that still match the energy, language, and mood of your current track.
+* **Automatic 2-Skip Vibe Pivot:** Don't like the direction the queue went? Just skip **2 songs quickly** — Smart Shuffle detects you're skipping, cools down that artist/pocket for the session, and pivots smoothly to a fresh vibe.
+* **Prioritize Loved songs:** Automatically blends your hearted ❤️ tracks and starred artists into matching sessions (without hijacking unrelated moods).
+* **Skip-ahead buffer (`4` / `6` / `8` tracks):** Downloads upcoming tracks **2-at-a-time** in the background ahead of what's playing. Default **`6 ahead`** makes tapping **Next** instant.
+* **Custom Taste & Filters:**
+  * **Preferred artists & songs:** Pin favorite artists/songs so they show up more often when the mood fits.
+  * **Never play artists:** Block specific artists from ever entering Smart Shuffle or AI queues.
+* **Rolling Temp Cache (`200 MB – 2048 MB`, default `600 MB`):** Temporary audio buffer used only for smooth streaming/skips — older cached files clean themselves up automatically once this cap is reached.
+* **Verification Needed (`Verify Once` / `Skip`):** If a provider hits a bot check (`Verification required`), tap **Verify Once** to pass it once in the built-in browser, or tap **Skip** to permanently skip that provider until you tap **Re-enable**.
+
+---
+
+### 5. Easy Listening Tips & Internet Speed Note
+
+* **How to listen effortlessly:** Search or play **any song** you're in the mood for, keep **Smart Shuffle** enabled on the player bar, and let MornyeXShuffle handle the rest — it pre-buffers upcoming tracks automatically, falls back across providers if needed, and recovers silently if a VPN/Wi-Fi hop returns an unplayable stream.
+* **Good internet speed gives the best experience:** Smart Shuffle streams high-quality audio and pre-downloads **2 to 6 songs ahead** in the background (especially large **FLAC Lossless / Hi-Res** files over Wi-Fi).
+  * For instant zero-wait skips and lossless streaming, use a **fast, stable Wi-Fi or 5G connection**.
+  * On slower mobile data or hotel/public Wi-Fi, go to **Settings → Smart Shuffle** and set **Mobile Data Audio Quality** (or **Wi-Fi Audio Quality**) to **`Opus 320 kbps`** or **`Opus 128 kbps`** — downloads finish dramatically faster with the same smooth queue experience!
+
+---
+
+### 6. Reporting Issues on GitHub
+
+If you hit a bug, crash, or broken playback:
+
+1. Open **Settings → Smart Shuffle → Diagnostics** (or **Settings → Logs**) and export/copy your logs.
+2. Open a new issue at **[github.com/unravel77-7/Mornye/issues](https://github.com/unravel77-7/Mornye/issues)**.
+3. Include your platform (Android version + phone model, or Linux distro), what you tapped, and paste/attach the logs.
+4. **Never paste your personal Groq, Gemini, or extension account keys/tokens into public issues!**
+
+---
+
+## Original Mornye Overview & Features
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/showcase-dark.png">
@@ -464,12 +560,12 @@ See the [Windows code signing policy and release setup](.github/signpath/README.
 
 Mornye is licensed under the [GNU Lesser General Public License v3.0 only (LGPL-3.0-only)](LICENSE), together with the incorporated [GNU GPL v3.0 terms](COPYING). Copyright 2026 zarzet. Third-party components retain their own license notices.
 
-This repository and its contents are provided for educational and research purposes. The software is provided "as-is" without warranty of any kind, express or implied, as stated in the license.
+This repository and its contents are provided for educational and research purposes. The software is provided "as-is" without warranty of any kind, express or implied, as stated in the license. **MornyeXShuffle** (`unravel77-7/Mornye`) is an unofficial community fork of **Mornye** (`mornyeapp/Mornye` by `zarzet`).
 
 - No copyrighted content is hosted, stored, mirrored, or distributed by this repository.
 - Users must ensure that their use of this software is properly authorized and complies with all applicable laws, regulations, and third-party terms of service.
-- This software is provided free of charge by the maintainer. If you paid a third party for access to this software in its original form from this repository, you may have been misled or scammed. Any redistribution or commercial use by third parties must comply with the terms of the repository license. No affiliation, endorsement, or support by the maintainer is implied unless explicitly stated in writing.
-- Mornye is an independent project. It is not affiliated with, endorsed by, or connected to any other project or version on other platforms that may share a similar name. The maintainer of this repository has no control over or responsibility for third-party projects.
+- This software is provided free of charge by the maintainers. If you paid a third party for access to this software in its original or forked form, you may have been misled or scammed. Any redistribution or commercial use by third parties must comply with the terms of the repository license. No affiliation, endorsement, or support by the original author (`zarzet` / `mornyeapp`) or the fork maintainer (`unravel77-7`) is implied unless explicitly stated in writing.
+- **MornyeXShuffle** (`unravel77-7/Mornye`) is an independent community fork of **Mornye** (`mornyeapp/Mornye`) and is not affiliated with, endorsed by, or officially connected to `mornyeapp` or other projects with similar names. Please report fork-specific issues to `unravel77-7/Mornye/issues`, not upstream `mornyeapp/Mornye`.
 - The author(s) disclaim all liability for any direct, indirect, incidental, or consequential damages arising from the use or misuse of this software. Users assume all risk associated with its use.
 - If you are a copyright holder or authorized representative and believe this repository infringes upon your rights, please contact the maintainer with sufficient detail (including relevant URLs and proof of ownership). The matter will be promptly investigated and appropriate action will be taken, which may include removal of the referenced material.
 

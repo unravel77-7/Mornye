@@ -3236,6 +3236,54 @@ class MusicPlayerHandler extends BaseAudioHandler
       if (cue != null) unawaited(_publishClipLength(media, generation));
     } catch (e, stackTrace) {
       if (!_isCurrentPlayRequest(generation, media)) return;
+      final smart = _runtime.smartShuffle;
+      if (smart != null &&
+          resolved != null &&
+          (media.source.startsWith('smart_shuffle:') ||
+              media.smartShuffle ||
+              smart.isTempCachedSourcePath(resolved))) {
+        final recovered = await smart.recoverUnplayableSource(media, resolved);
+        if (!_isCurrentPlayRequest(generation, media)) return;
+        if (recovered != null) {
+          try {
+            resolved = recovered;
+            final recoveredVolume = await _normalizationVolumeFor(
+              recovered,
+              cacheKey: audio.isContentUri ? audio.source : null,
+            );
+            if (!_isCurrentPlayRequest(generation, media)) return;
+            await _player.setVolume(recoveredVolume);
+            if (!_isCurrentPlayRequest(generation, media)) return;
+            _normalizationVolume = recoveredVolume;
+            await _startResolvedSource(
+              recovered,
+              generation,
+              media,
+              effectiveStartPosition > Duration.zero
+                  ? effectiveStartPosition
+                  : null,
+              startPaused: startPaused,
+              audio: cue == null ? null : audio,
+              clip: cue?.clip,
+            );
+            if (!_isCurrentPlayRequest(generation, media)) return;
+            _sourceReady = true;
+            _heldPaused = startPaused;
+            _pendingRestorePosition = null;
+            _failures.started(media, recovered);
+            _broadcastPosition(effectiveStartPosition, force: true);
+            _broadcastState(
+              playerState: startPaused ? PlaybackDeckState.paused : null,
+            );
+            _lastPeriodicPersistAt = DateTime.now();
+            unawaited(_persistSession(position: effectiveStartPosition));
+            unawaited(_ensureDurationKnown(media, generation));
+            return;
+          } catch (_) {
+            if (!_isCurrentPlayRequest(generation, media)) return;
+          }
+        }
+      }
       if (media.smartShuffle &&
           await _skipBrokenSmartTrack(
             media,

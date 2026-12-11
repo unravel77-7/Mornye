@@ -146,14 +146,15 @@ Future<bool> playTrackNowViaTempCache(
     return true;
   }
   final candidate = candidateFromTrack(track);
-  final media = await coordinator.prepareTrackForPlayNow(
+  final pendingMedia = coordinator.beginPlayNowLoadingMedia(
     candidate,
     playToken: playToken,
   );
+  await controller.playAll([pendingMedia]);
   if (!coordinator.isLatestPlayNowGeneration(playToken)) {
     return false;
   }
-  if (media == null) {
+  if (coordinator.consumeLastPlayNowFailed()) {
     final verificationExt = MornyeTrackResolver.instance
         .consumeLastVerificationRequiredExtension();
     if (context.mounted) {
@@ -192,7 +193,6 @@ Future<bool> playTrackNowViaTempCache(
     }
     return false;
   }
-  await controller.playAll([media]);
   return true;
 }
 

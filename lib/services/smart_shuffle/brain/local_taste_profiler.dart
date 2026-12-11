@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:mornye/services/autoplay_personalization.dart';
+import 'package:mornye/services/library_collections_database.dart';
 import 'package:mornye/services/listening_statistics.dart';
 import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
 import 'package:mornye/services/sqlite_helpers.dart' show normalizeLookupText;
@@ -116,17 +117,25 @@ class _RecentTrackRecord {
   }
 }
 
+/// Loader returning Mornye ❤️ Loved songs and Favorite artist names.
+typedef LovedCollectionsLoader =
+    Future<({List<SmartShuffleCandidate> lovedTracks, List<String> favoriteArtists})>
+    Function();
+
 /// Tracks playback feedback, blacklists, time-of-day context, and optional
 /// Mornye listening-statistics baselines in a compact local JSON store.
 class LocalTasteProfiler {
   LocalTasteProfiler({
     Future<Directory> Function()? directoryProvider,
     Future<ListeningSummary> Function(DateTime start, DateTime end)? statsLoader,
+    LovedCollectionsLoader? lovedCollectionsLoader,
     AutoplayPersonalization? autoplayPersonalization,
     DateTime Function()? now,
     this.seedFromListeningStats = true,
   }) : _directoryProvider = directoryProvider ?? getApplicationSupportDirectory,
        _statsLoader = statsLoader ?? ListeningStatisticsStore.instance.load,
+       _lovedCollectionsLoader =
+           lovedCollectionsLoader ?? _defaultLovedCollectionsLoader,
        _autoplayPersonalization = autoplayPersonalization,
        _now = now ?? DateTime.now;
 
@@ -142,6 +151,7 @@ class LocalTasteProfiler {
   final Future<Directory> Function() _directoryProvider;
   final Future<ListeningSummary> Function(DateTime start, DateTime end)
       _statsLoader;
+  final LovedCollectionsLoader _lovedCollectionsLoader;
   final AutoplayPersonalization? _autoplayPersonalization;
   final DateTime Function() _now;
   final bool seedFromListeningStats;
@@ -156,6 +166,11 @@ class LocalTasteProfiler {
   final Map<String, String> _seededArtists = <String, String>{};
   final Map<String, double> _seededArtistWeights = <String, double>{};
   final List<String> _seededTopTracks = <String>[];
+  final List<SmartShuffleCandidate> _lovedCandidates =
+      <SmartShuffleCandidate>[];
+  final Set<String> _lovedSongKeys = <String>{};
+  final Set<String> _favoriteArtistKeys = <String>{};
+  final List<String> _favoriteArtistNames = <String>[];
   final List<_RecentTrackRecord> _recentHistory = <_RecentTrackRecord>[];
   final Set<String> _blacklistedTrackKeys = <String>{};
   final Set<String> _blacklistedArtists = <String>{};
@@ -165,6 +180,7 @@ class LocalTasteProfiler {
   int _seededPlays = 0;
   int _seededListeningMs = 0;
   int _lastSeededAtMs = 0;
+  int _lastLovedSyncAtMs = 0;
 
   Future<void>? _initFuture;
   Future<void> _writeTail = Future<void>.value();
@@ -177,6 +193,122 @@ class LocalTasteProfiler {
   /// Current time-of-day bucket.
   TimeOfDayBucket currentTimeBucket([DateTime? at]) =>
       TimeOfDayBucket.fromDateTime(at ?? _now());
+
+  /// Updates the in-memory snapshot of Mornye ❤️ Loved songs and Favorite artists.
+  void setLovedCollections({
+    List<SmartShuffleCandidate> lovedTracks = const <SmartShuffleCandidate>[],
+    List<String> favoriteArtists = const <String>[],
+  }) {
+    _lovedCandidates
+      ..clear()
+      ..addAll(lovedTracks);
+    _lovedSongKeys
+      ..clear()
+      ..addAll([
+        for (final track in lovedTracks)
+          if (_songKey(track.artist, track.title) case final key when key != '|')
+            key,
+      ]);
+    _favoriteArtistKeys.clear();
+    _favoriteArtistNames.clear();
+    for (final name in favoriteArtists) {
+      final trimmed = name.trim();
+      final key = normalizeLookupText(trimmed);
+      if (key.isEmpty || !_favoriteArtistKeys.add(key)) continue;
+      _favoriteArtistNames.add(trimmed);
+    }
+    _lastLovedSyncAtMs = _now().millisecondsSinceEpoch;
+  }
+
+  /// Refreshes ❤️ Loved tracks and Favorite artists (throttled to every 20s).
+  Future<void> refreshLovedCollectionsIfNeeded({bool force = false}) async {
+    if (!seedFromListeningStats && _lovedCandidates.isEmpty && !force) {
+      return;
+    }
+    final nowMs = _now().millisecondsSinceEpoch;
+    if (!force &&
+        _lastLovedSyncAtMs > 0 &&
+        nowMs - _lastLovedSyncAtMs < 20000) {
+      return;
+    }
+    _lastLovedSyncAtMs = nowMs;
+    try {
+      final data = await _lovedCollectionsLoader();
+      setLovedCollections(
+        lovedTracks: data.lovedTracks,
+        favoriteArtists: data.favoriteArtists,
+      );
+    } catch (error) {
+      _log.d('Skipping loved collections sync: $error');
+    }
+  }
+
+  bool isLovedTrack(SmartShuffleCandidate candidate) {
+    final key = _songKey(candidate.artist, candidate.title);
+    return key != '|' && _lovedSongKeys.contains(key);
+  }
+
+  bool isFavoriteArtist(String artistName) {
+    for (final artist in _splitArtists(artistName)) {
+      if (_favoriteArtistKeys.contains(artist)) return true;
+    }
+    return false;
+  }
+
+  /// Returns up to [limit] ❤️ Loved tracks that naturally fit [seed] by
+  /// artist, genre, album/OST, or shared title motif (avoiding blind genre clash).
+  List<SmartShuffleCandidate> matchingLovedCandidates(
+    SmartShuffleCandidate? seed, {
+    int limit = 10,
+  }) {
+    if (_lovedCandidates.isEmpty || limit <= 0) {
+      return const <SmartShuffleCandidate>[];
+    }
+    if (seed == null) {
+      return _lovedCandidates.take(limit).toList(growable: false);
+    }
+    final seedArtists = _splitArtists(seed.artist).toSet();
+    final seedGenres = _splitGenres(seed.genre)
+        .map(normalizeLookupText)
+        .where((g) => g.isNotEmpty)
+        .toSet();
+    final seedAlbum = normalizeLookupText(seed.album);
+    final seedAlbumTokens = seedAlbum
+        .split(' ')
+        .where((t) => t.length >= 4)
+        .toSet();
+
+    final matches = <SmartShuffleCandidate>[];
+    for (final loved in _lovedCandidates) {
+      if (isBlacklisted(loved)) continue;
+      if (_songKey(loved.artist, loved.title) ==
+          _songKey(seed.artist, seed.title)) {
+        continue;
+      }
+      final lovedArtists = _splitArtists(loved.artist);
+      final lovedGenres = _splitGenres(loved.genre)
+          .map(normalizeLookupText)
+          .where((g) => g.isNotEmpty)
+          .toSet();
+      final lovedAlbum = normalizeLookupText(loved.album);
+      final lovedTitle = normalizeLookupText(loved.title);
+
+      final artistMatch = lovedArtists.any(seedArtists.contains);
+      final genreMatch =
+          seedGenres.isNotEmpty && lovedGenres.intersection(seedGenres).isNotEmpty;
+      final albumMatch =
+          seedAlbum.isNotEmpty &&
+          (lovedAlbum == seedAlbum ||
+              seedAlbumTokens.any(
+                (t) => lovedAlbum.contains(t) || lovedTitle.contains(t),
+              ));
+      if (artistMatch || genreMatch || albumMatch) {
+        matches.add(loved);
+        if (matches.length >= limit) break;
+      }
+    }
+    return matches;
+  }
 
   /// Returns up to [limit] positively engaged tracks from the last 24 hours
   /// so AI and session logic know today's evolving vibe.
@@ -403,6 +535,7 @@ class LocalTasteProfiler {
   }) async {
     await initialize();
     await _maybeSeedFromListeningStats(lookbackDays: lookbackDays);
+    await refreshLovedCollectionsIfNeeded();
 
     final now = _now();
     final nowMs = now.millisecondsSinceEpoch;
@@ -430,6 +563,15 @@ class LocalTasteProfiler {
       artistRank[entry.key] = (
         name: displayName,
         score: (existing?.score ?? 0.0) + entry.value,
+      );
+    }
+    for (final favName in _favoriteArtistNames) {
+      final key = normalizeLookupText(favName);
+      if (key.isEmpty || _blacklistedArtists.contains(key)) continue;
+      final existing = artistRank[key];
+      artistRank[key] = (
+        name: existing?.name ?? favName,
+        score: (existing?.score ?? 0.0) + 3.2,
       );
     }
 
@@ -499,18 +641,33 @@ class LocalTasteProfiler {
     );
   }
 
-  /// Returns top positively scored track labels for prompt grounding / mixes.
+  /// Returns top positively scored track labels + ❤️ Loved tracks for prompt
+  /// grounding and mixes.
   List<String> getTopTracks({int limit = 15}) {
     final nowMs = _now().millisecondsSinceEpoch;
     final positive = _tracks.values
         .where((rec) => rec.decayedScore(nowMs) > 0.5)
         .toList(growable: false)
       ..sort((a, b) => b.decayedScore(nowMs).compareTo(a.decayedScore(nowMs)));
-    final out = <String>[
-      for (final rec in positive.take(limit)) rec.displayName,
-    ];
+    final out = <String>[];
+    final seen = <String>{};
+    for (final loved in _lovedCandidates) {
+      if (out.length >= limit) break;
+      final label = loved.artist.trim().isNotEmpty
+          ? '${loved.title.trim()} - ${loved.artist.trim()}'
+          : loved.title.trim();
+      final key = normalizeLookupText(label);
+      if (key.isNotEmpty && seen.add(key)) {
+        out.add(label);
+      }
+    }
+    for (final rec in positive) {
+      if (out.length >= limit) break;
+      if (seen.add(normalizeLookupText(rec.displayName))) {
+        out.add(rec.displayName);
+      }
+    }
     if (out.length < limit) {
-      final seen = out.map(normalizeLookupText).toSet();
       for (final seeded in _seededTopTracks) {
         if (seen.add(normalizeLookupText(seeded))) {
           out.add(seeded);
@@ -519,6 +676,18 @@ class LocalTasteProfiler {
       }
     }
     return out;
+  }
+
+  /// Returns this listener's combined feedback + seeded affinity score for
+  /// [artistName] (positive when liked/frequently played, negative when
+  /// repeatedly skipped/dismissed, 0.0 when unknown).
+  double artistAffinity(String artistName, {DateTime? at}) {
+    final key = normalizeLookupText(artistName);
+    if (key.isEmpty) return 0.0;
+    final nowMs = (at ?? _now()).millisecondsSinceEpoch;
+    final feedbackScore = _artists[key]?.decayedScore(nowMs) ?? 0.0;
+    final seededScore = _seededArtistWeights[key] ?? 0.0;
+    return feedbackScore + seededScore;
   }
 
   /// Returns track labels that were dismissed or repeatedly early-skipped.
@@ -588,7 +757,7 @@ class LocalTasteProfiler {
       }
     }
 
-    // 2. Track affinity + strong suppression for recent plays & skips.
+    // 2. Track affinity + explicit ❤️ loved affinity + recent play suppression.
     final songKey = _songKey(candidate.artist, candidate.title);
     final trackRec = _tracks[songKey];
     if (trackRec != null) {
@@ -597,9 +766,14 @@ class LocalTasteProfiler {
           nowMs - trackRec.updatedAtMs < const Duration(days: 7).inMilliseconds) {
         total -= 0.75;
       }
+    } else if (_lovedSongKeys.contains(songKey)) {
+      total += 0.22;
     } else {
       // Slight novelty boost for unheard tracks so discovery breathes.
       total += 0.06;
+    }
+    if (isFavoriteArtist(candidate.artist)) {
+      total += 0.14;
     }
     final recentWindowMs = const Duration(hours: 4).inMilliseconds;
     for (final recentItem in _recentHistory) {
@@ -673,8 +847,14 @@ class LocalTasteProfiler {
       total += (pref - 0.5) * 0.25;
     }
 
-    // 5. Artist variety / fatigue penalty relative to current track & recent tail.
-    if (currentTrack != null) {
+    // 5. Artist variety / fatigue penalty relative to current track & recent tail
+    // (skip current-artist penalty for curated artistTop/album hits so iconic
+    // seed-artist hits can surface naturally at the start of a session).
+    final isCuratedSeedPool =
+        candidate.extra['coOccurrenceSource'] == 'artistTop' ||
+        candidate.extra['coOccurrenceSource'] == 'album' ||
+        candidate.extra['lovedMatch'] == true;
+    if (currentTrack != null && !isCuratedSeedPool) {
       final currentArtists = _splitArtists(currentTrack.artist).toSet();
       if (candidateArtists.any(currentArtists.contains)) {
         total -= 0.35;
@@ -1035,4 +1215,46 @@ class LocalTasteProfiler {
 
   static String _songKey(String artist, String title) =>
       '${normalizeLookupText(artist)}|${normalizeLookupText(title)}';
+
+  static Future<
+    ({List<SmartShuffleCandidate> lovedTracks, List<String> favoriteArtists})
+  >
+  _defaultLovedCollectionsLoader() async {
+    try {
+      final db = LibraryCollectionsDatabase.instance;
+      final loved = await db.loadLovedTracks(limit: 120);
+      final favoriteArtists = await db.loadFavoriteArtistNames(limit: 100);
+      return (
+        lovedTracks: [
+          for (final track in loved)
+            if (track.name.trim().isNotEmpty &&
+                track.artistName.trim().isNotEmpty)
+              SmartShuffleCandidate(
+                id: track.id.isNotEmpty
+                    ? track.id
+                    : '${track.name}|${track.artistName}',
+                title: track.name.trim(),
+                artist: track.artistName.trim(),
+                album: track.albumName.trim(),
+                genre: track.genre,
+                isrc: track.isrc,
+                durationMs: track.duration > 0 ? track.duration * 1000 : null,
+                coverUrl: track.coverUrl,
+                source: '',
+                origin: CandidateOrigin.extension,
+                extensionId: track.source?.trim().isNotEmpty == true
+                    ? track.source!.trim()
+                    : null,
+                providerTrackId: track.id,
+              ),
+        ],
+        favoriteArtists: favoriteArtists,
+      );
+    } catch (_) {
+      return (
+        lovedTracks: const <SmartShuffleCandidate>[],
+        favoriteArtists: const <String>[],
+      );
+    }
+  }
 }

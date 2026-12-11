@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Version=1.4
-Name=Mornye
+Name=MornyeXShuffle
 GenericName=Music Player
-Comment=Play, organize and download your music library
+Comment=Play, organize and download your music library with Smart Shuffle 2.0
 Exec=mornye %U
 Icon=com.zarz.mornye
 Terminal=false

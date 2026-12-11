@@ -61,6 +61,13 @@ class AboutPage extends StatelessWidget {
                   description:
                       'Provided many APIs and backend resources. A huge help for the project!',
                   githubUsername: 'Ruubiiiii',
+                  showDivider: true,
+                ),
+                _ContributorItem(
+                  name: AppInfo.forkMaintainer,
+                  description:
+                      'MornyeXShuffle fork maintainer (Smart Shuffle 2.0 & playback recovery)',
+                  githubUsername: AppInfo.forkMaintainer,
                   showDivider: false,
                 ),
               ],
@@ -151,6 +158,13 @@ class AboutPage extends StatelessWidget {
                   title: context.l10n.aboutMobileSource,
                   subtitle: 'github.com/${AppInfo.githubRepo}',
                   onTap: () => _launchUrl(context, AppInfo.githubUrl),
+                  showDivider: true,
+                ),
+                _AboutSettingsItem(
+                  icon: Icons.favorite_outline,
+                  title: 'Original Project (Mornye)',
+                  subtitle: 'github.com/${AppInfo.upstreamGithubRepo} by zarzet',
+                  onTap: () => _launchUrl(context, AppInfo.upstreamGithubUrl),
                   showDivider: true,
                 ),
                 _AboutSettingsItem(

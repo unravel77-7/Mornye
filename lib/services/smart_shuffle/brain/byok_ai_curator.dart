@@ -237,6 +237,9 @@ class ByokAiCurator {
     String vibeSteering = '',
     Map<String, Object?> webContext = const <String, Object?>{},
     List<String> todayVibe = const <String>[],
+    List<String> lovedTracks = const <String>[],
+    List<String> customPreferences = const <String>[],
+    List<String> recentSkipped = const <String>[],
   }) async {
     if ((candidates.isEmpty && currentTrack == null) || count <= 0) {
       return const <SmartShuffleCandidate>[];
@@ -253,14 +256,26 @@ class ByokAiCurator {
       return fallback;
     }
 
-    final model = _effectiveModel(config);
-    if (model.isEmpty) {
+    var activeModel = _effectiveModel(config);
+    if (activeModel.isEmpty) {
       return fallback;
     }
-    final backoffKey = '${config.aiProvider.name}|$model';
-    final backoffUntil = _aiErrorBackoffUntil[backoffKey];
-    if (backoffUntil != null && _now().isBefore(backoffUntil)) {
-      return fallback;
+    final now = _now();
+    bool isBackedOff(String candidateModel) {
+      final until = _aiErrorBackoffUntil['${config.aiProvider.name}|$candidateModel'];
+      return until != null && now.isBefore(until);
+    }
+    if (isBackedOff(activeModel)) {
+      if (config.aiProvider == AiProviderType.groq) {
+        final alt = groqPresetModels.firstWhere(
+          (m) => m != activeModel && !isBackedOff(m),
+          orElse: () => '',
+        );
+        if (alt.isEmpty) return fallback;
+        activeModel = alt;
+      } else {
+        return fallback;
+      }
     }
     if (config.aiProvider == AiProviderType.openaiCompatible &&
         !isValidHttpBaseUrl(config.aiBaseUrl)) {
@@ -269,97 +284,56 @@ class ByokAiCurator {
 
     final bucket = timeOfDay ?? TimeOfDayBucket.fromDateTime(_now());
     final shortlist = fallback
-        .take(count.clamp(12, 15))
+        .take(count.clamp(10, 12))
         .toList(growable: false);
     SmartShuffleDebugLog.instance.log(
       'AI',
-      'Rerank ${config.aiProvider.name}/$model (batch=${shortlist.length})',
+      'Rerank ${config.aiProvider.name}/$activeModel (batch=${shortlist.length})',
     );
 
+    final isVariantSeed =
+        currentTrack != null &&
+        SmartShuffleCandidate.isMashupOrEditTitle(currentTrack.title);
+    final sessionStage = recentHistory.length < 3 ? 'opening' : 'flowing';
+
     final systemPrompt =
-        'You are a session-first music curator modeling real human playlist '
-        'and consecutive-session co-occurrence. '
-        'Anchor 85% to the currentTrack and active session emotional aura, '
-        'cultural fandom neighborhood, language, and sonic texture, and use '
-        'tasteProfile + todayVibe only as a 15% tie-breaker without bleeding '
-        'clashing languages or spoken-word tracks. '
-        'Prioritize songs real listeners put together in the exact same '
-        'playlists and back-to-back sessions (spanning adjacent subgenres when '
-        'emotional aura fits, allowing natural consecutive same-artist hits or '
-        'same-composer OST continuity when authentic, and honoring OST/ambient '
-        'atmosphere if the seed is OST/score). '
-        'Anchor on the specific track and album cultural, emotional, and '
-        'soundtrack/anime/game aesthetic rather than defaulting to a featured '
-        'vocalist\'s unrelated solo discography. '
-        'Strictly preserve sonic instrumentation, vocal/instrumental texture, '
-        'and energy/intensity (never jump from quiet solo piano or ambient '
-        'into loud orchestral battle choirs, heavy rock, or aggressive beats). '
-        'If webContext.isMashupOrEdit is true or currentTrack is a mashup '
-        '(A x B) or slowed/ultra-slowed/sped-up/reverb edit, anchor on '
-        'webContext.underlyingTracks, titleComponents, and playlistCoOccurrence '
-        'for the underlying songs\' subculture and edit aesthetic rather than '
-        'a small re-uploader\'s artist name or unrelated generic gym hardstyle. '
-        'ONLY recommend real, verified existing tracks with their REAL '
-        'artist/uploader: NEVER invent fake mashups or fake artist crossovers, '
-        'NEVER glue the seed uploader\'s name onto another artist\'s track, and '
-        'NEVER include " - Artist" inside the "title" field. '
-        'Strongly prefer live co-occurring tracks in webContext '
-        '(playlistCoOccurrence, albumCoOccurrence, extensionRelated) and '
-        'fitting candidates over guessing unrelated older tracks from memory. '
-        'Prefer widely loved, high-replay tracks matching webContext over '
-        'obscure filler, and avoid slowed/sped-up/instrumental variants of '
-        'already-queued songs unless the seed track itself is a variant. '
-        'ALWAYS output 8 to 12 co-occurring tracks in "discoveries" (EVEN when '
-        'candidates is non-empty and EVEN at Familiar discovery), focusing on '
-        'matching cross-artist hits in the exact artist/language/vibe lane that '
-        'are not already listed in candidates or sessionHistory, AND score any '
-        'fitting candidates in "ranked". '
-        'Reply ONLY with strict JSON in this exact order: '
+        'Curate an addictive Spotify-style Smart Shuffle queue built on fame, '
+        'listener co-play, sonic mood, and cultural world across ALL languages '
+        '(English, Punjabi, Hindi, Arabic, French, Japanese, Korean, Spanish, Turkish). '
+        'Step 1 (Identity): Identify the artist\'s language/scene OR, for an OST, '
+        'which anime/film/game (check currentTrack.album, webContext.seedAlbum, '
+        'resolvedSeedArtist, seedGenre, artistIdentity) and exact sonic energy. '
+        'Step 2 (Famous + Vibe First): Prioritize widely loved, famous tracks from '
+        'that artist or OST that match the mood (using webContext.artistTopHits and '
+        'popular tracks). If the artist or OST only has 1-3 famous mood matches '
+        '(or other tracks are obscure/bridges/interludes), explore famous '
+        'vibe-matching peers instead of filling the queue with unknown tracks. '
+        'Step 3 (Playbook Examples): '
+        '(1) "One Love - Shubh" => No Love, Cheques, Elevated, Fell For You, then Excuses, 9:45, For A Reason, Wavy; '
+        '"Let It Happen - Tame Impala" => The Less I Know the Better, Borderline, New Person Same Old Mistakes, then Ode to the Mets, Show Me How; '
+        '"Derniere danse - Indila" => Tourner dans le vide, Parle a ta tete (Indila), then Papaoutai, Alors on danse (Stromae); '
+        '"Tamally Maak - Amr Diab" => El Alem Allah, Nour El Ein (Amr Diab), then Arabic emotional hits (Tamer Hosny, Nancy Ajram, Sherine). '
+        '(2) Quiet Anime/Film OST: "in the pool / in the sea (Reze Arc)" => Reze, in the sea, the city mouse and the country mouse, sweet dreams, lit (var), then iconic emotional anime/cover peers (You Are Not Suguru Geto, Journey\'s End, Attack on D). Match instrumentation and calm emotional tone: NEVER short bridges or loud/horror action tracks like Devilman / D.V.M.N. / Typhoon Devil / Guren no Yumiya / Kaikai Kitan / Ban & Elaine. '
+        '(3) Fandom: "I Really Want to Stay at Your House" => Turning Up Flowers, High Forever, Major Crimes, Who\'s Ready for Tomorrow. '
+        '(4) Edit (isVariantSeed=true): "Illusionary Daytime x En Nuit" or "Kyln Slowed" => sibling slowed/faster/super-slowed/instrumental cuts + viral edit cousins. '
+        'On collabs lean to preferredAnchorArtist. Weave matching listenerTaste.lovedTracks & preferredSeeds in early ONLY when they fit currentTrack\'s vibe/language, and strictly pivot away from avoidRightNow & dislikedArtists. '
+        'NEVER invent fake titles like "Show - Made Up (OST)" or put " - Artist" inside "title". '
+        'Output 8-12 real tracks in "discoveries" (EVEN when candidates is non-empty) and score fitting candidates in "ranked". '
+        'Reply ONLY with strict JSON: '
         '{"discoveries":[{"title":"...","artist":"...","genre":"...",'
         '"lane":"core|fresh|drift","reason":"short reason"}],'
-        '"ranked":[{"index":0,"boost":0.9,"reason":"short reason"}]}. '
-        'boost must be a number between 0.0 and 1.0.';
+        '"ranked":[{"index":0,"boost":0.9,"reason":"short reason"}]}.';
 
-    final sessionContextText = [
-      if (currentTrack != null) '${currentTrack.title} ${currentTrack.artist} ${currentTrack.genre ?? ''}',
-      for (final c in shortlist) '${c.title} ${c.artist} ${c.genre ?? ''}',
-      if (webContext['relatedArtists'] is List)
-        ...(webContext['relatedArtists'] as List).map((e) => e.toString()),
-      if (webContext['underlyingTracks'] is List)
-        ...(webContext['underlyingTracks'] as List).map((e) => e.toString()),
-      if (webContext['playlistCoOccurrence'] is List)
-        ...(webContext['playlistCoOccurrence'] as List).map((e) => e.toString()),
-    ].join(' ').toLowerCase();
-
-    bool isRelevantToActiveSession(String label) {
-      if (currentTrack == null) return true;
-      final norm = normalizeLookupText(label);
-      if (norm.isEmpty) return false;
-      final parts = norm.split(' ').where((w) => w.length >= 3).toList();
-      if (parts.isEmpty) return false;
-      // Extract artist portion if formatted as "Title - Artist"
-      final artistPart = label.contains(' - ')
-          ? normalizeLookupText(label.split(' - ').last)
-          : norm;
-      if (artistPart.isNotEmpty && sessionContextText.contains(artistPart)) {
-        return true;
-      }
-      return parts.length == 1 && sessionContextText.contains(parts.first);
-    }
-
-    final filteredTodayVibe = [
-      for (final item in todayVibe)
-        if (isRelevantToActiveSession(item)) item,
-    ];
-    final filteredTopArtists = [
-      for (final artist in tasteProfile.topArtists)
-        if (isRelevantToActiveSession(artist)) artist,
-    ];
+    final lovedTracksList = lovedTracks.isNotEmpty
+        ? lovedTracks.take(6).toList()
+        : tasteProfile.recentTracks.take(5).toList();
 
     final payload = <String, Object?>{
       'timeOfDay': bucket.label,
+      'sessionStage': sessionStage,
       'discoveryMode': config.discoveryLabel,
       'discoveryLevel': double.parse(config.discoveryLevel.toStringAsFixed(2)),
+      if (isVariantSeed) 'isVariantSeed': true,
       if (vibeSteering.trim().isNotEmpty) 'vibeSteering': vibeSteering.trim(),
       if (currentTrack != null)
         'currentTrack': <String, Object?>{
@@ -370,19 +344,24 @@ class ByokAiCurator {
           if (currentTrack.genre != null) 'genre': currentTrack.genre,
         },
       if (webContext.isNotEmpty) 'webContext': webContext,
-      if (filteredTodayVibe.isNotEmpty)
-        'todayVibe': filteredTodayVibe.take(6).toList(),
       if (recentHistory.isNotEmpty)
         'sessionHistory': [
-          for (final item in recentHistory.take(6))
+          for (final item in recentHistory.take(5))
             '${item.title} - ${item.artist}',
         ],
-      'tasteProfile': <String, Object?>{
-        if (filteredTopArtists.isNotEmpty)
-          'topArtists': filteredTopArtists.take(5).toList(),
-        if (currentTrack == null)
-          'topGenres': tasteProfile.topGenres.take(4).toList(),
-        'dislikedArtists': tasteProfile.skippedArtists.take(10).toList(),
+      'listenerTaste': <String, Object?>{
+        if (tasteProfile.topArtists.isNotEmpty)
+          'lovedArtists': tasteProfile.topArtists.take(6).toList(),
+        if (tasteProfile.topGenres.isNotEmpty)
+          'lovedGenres': tasteProfile.topGenres.take(4).toList(),
+        if (lovedTracksList.isNotEmpty) 'lovedTracks': lovedTracksList,
+        if (customPreferences.isNotEmpty)
+          'preferredSeeds': customPreferences.take(8).toList(),
+        if (todayVibe.isNotEmpty) 'todayVibe': todayVibe.take(4).toList(),
+        if (recentSkipped.isNotEmpty)
+          'avoidRightNow': recentSkipped.take(5).toList(),
+        if (tasteProfile.skippedArtists.isNotEmpty)
+          'dislikedArtists': tasteProfile.skippedArtists.take(10).toList(),
       },
       'candidates': [
         for (var i = 0; i < shortlist.length; i++)
@@ -397,21 +376,56 @@ class ByokAiCurator {
     };
 
     try {
-      final rawText = await _sendCompletion(
-        provider: config.aiProvider,
-        model: model,
-        apiKey: apiKey,
-        baseUrl: config.aiBaseUrl,
-        systemPrompt: systemPrompt,
-        userPrompt: jsonEncode(payload),
-        timeout: Duration(milliseconds: config.aiTimeoutMs.clamp(2000, 45000)),
-        maxOutputTokens: 2048,
+      final userPromptJson = jsonEncode(payload);
+      final reqTimeout = Duration(
+        milliseconds: config.aiTimeoutMs.clamp(2000, 45000),
       );
+      late final String rawText;
+      try {
+        rawText = await _sendCompletion(
+          provider: config.aiProvider,
+          model: activeModel,
+          apiKey: apiKey,
+          baseUrl: config.aiBaseUrl,
+          systemPrompt: systemPrompt,
+          userPrompt: userPromptJson,
+          timeout: reqTimeout,
+          maxOutputTokens: 2048,
+        );
+      } on _AiHttpException catch (firstError) {
+        if (firstError.statusCode == 429 &&
+            config.aiProvider == AiProviderType.groq) {
+          _aiErrorBackoffUntil['${config.aiProvider.name}|$activeModel'] =
+              _now().add(const Duration(seconds: 35));
+          final fallbackModel = groqPresetModels.firstWhere(
+            (m) => m != activeModel && !isBackedOff(m),
+            orElse: () => '',
+          );
+          if (fallbackModel.isEmpty) rethrow;
+          SmartShuffleDebugLog.instance.log(
+            'AI',
+            '429 on $activeModel, switching to $fallbackModel',
+          );
+          activeModel = fallbackModel;
+          rawText = await _sendCompletion(
+            provider: config.aiProvider,
+            model: activeModel,
+            apiKey: apiKey,
+            baseUrl: config.aiBaseUrl,
+            systemPrompt: systemPrompt,
+            userPrompt: userPromptJson,
+            timeout: reqTimeout,
+            maxOutputTokens: 2048,
+          );
+        } else {
+          rethrow;
+        }
+      }
       final parsed = _extractJsonObject(rawText);
       if (parsed == null) {
         SmartShuffleDebugLog.instance.log(
           'AI',
-          'JSON parse failed for ${config.aiProvider.name}/$model (len=${rawText.length})',
+          'JSON parse failed for ${config.aiProvider.name}/$activeModel (len=${rawText.length})',
         );
         return fallback;
       }
@@ -502,9 +516,19 @@ class ByokAiCurator {
               currentTrack != null &&
               normalizeLookupText(artist) ==
                   normalizeLookupText(currentTrack.artist)) {
-            // Never allow gluing a mashup re-uploader's artist onto AI guesses.
-            blockedDrops++;
-            continue;
+            // Allow genuine sibling speed/edit cuts of the same motif, while
+            // blocking unrelated hallucinated tracks stamped with the uploader.
+            final comps = SmartShuffleCandidate.extractMashupOrEditComponents(
+              currentTrack.title,
+            );
+            final normTitle = normalizeLookupText(title);
+            final sharesMotif = comps.any(
+              (c) => normTitle.contains(normalizeLookupText(c)),
+            );
+            if (!sharesMotif) {
+              blockedDrops++;
+              continue;
+            }
           }
           if (_isArtistBlocked(artist, blockedArtists, tasteProfile)) {
             blockedDrops++;
@@ -573,7 +597,7 @@ class ByokAiCurator {
       } else {
         SmartShuffleDebugLog.instance.log(
           'AI',
-          'AI JSON missing discoveries list (keys=${parsed.keys.join(',')}) for ${config.aiProvider.name}/$model',
+          'AI JSON missing discoveries list (keys=${parsed.keys.join(',')}) for ${config.aiProvider.name}/$activeModel',
         );
       }
 
@@ -584,9 +608,10 @@ class ByokAiCurator {
       if (error is _AiHttpException &&
           error.statusCode >= 400 &&
           error.statusCode < 500) {
-        _aiErrorBackoffUntil['${config.aiProvider.name}|$model'] = _now().add(
-          const Duration(seconds: 60),
-        );
+        _aiErrorBackoffUntil['${config.aiProvider.name}|$activeModel'] = _now()
+            .add(
+              Duration(seconds: error.statusCode == 429 ? 35 : 60),
+            );
       }
       SmartShuffleDebugLog.instance.log('AI', 'Rerank fallback: $error');
       return fallback;
@@ -947,10 +972,7 @@ class ByokAiCurator {
     var useJsonFormat = provider == AiProviderType.groq;
     var useLowReasoning =
         provider == AiProviderType.groq && model.startsWith('openai/gpt-oss');
-    final effectiveMaxTokens =
-        (provider == AiProviderType.groq && model.startsWith('openai/gpt-oss'))
-        ? (maxOutputTokens < 3072 ? 3072 : maxOutputTokens)
-        : maxOutputTokens;
+    final effectiveMaxTokens = maxOutputTokens;
     for (var attempt = 0; attempt < 2; attempt++) {
       final body = <String, Object?>{
         'model': model,

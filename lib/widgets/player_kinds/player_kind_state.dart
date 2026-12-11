@@ -177,7 +177,18 @@ String playerSubtitle(
   MediaItem item, {
   bool listen = true,
 }) {
-  if (!mediaKindOf(item).isLive) return item.artist ?? '';
+  if (!mediaKindOf(item).isLive) {
+    final source = item.extras?['source']?.toString() ?? '';
+    final isTempBuffering =
+        listen &&
+        source.startsWith('smart_shuffle:') &&
+        ref.watch(playbackLoadingProvider);
+    final artist = item.artist?.trim() ?? '';
+    if (isTempBuffering) {
+      return artist.isEmpty ? 'Downloading audio...' : 'Downloading... - $artist';
+    }
+    return item.artist ?? '';
+  }
   final onAir = stationOnAir(item);
   if (onAir != null) return onAir;
   final id = mediaCollectionOf(item) ?? item.id;

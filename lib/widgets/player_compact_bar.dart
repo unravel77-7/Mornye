@@ -139,7 +139,15 @@ class PlayerCompactBar extends ConsumerWidget {
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            mediaItem.artist ?? '',
+                            loading &&
+                                    (mediaItem.extras?['source']
+                                            ?.toString()
+                                            .startsWith('smart_shuffle:') ==
+                                        true)
+                                ? ((mediaItem.artist ?? '').trim().isNotEmpty
+                                      ? 'Downloading... - ${mediaItem.artist}'
+                                      : 'Downloading audio...')
+                                : (mediaItem.artist ?? ''),
                             style: textTheme.bodyMedium?.copyWith(
                               color: colorScheme.onSurfaceVariant,
                             ),

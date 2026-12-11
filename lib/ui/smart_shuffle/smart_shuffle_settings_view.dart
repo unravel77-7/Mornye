@@ -106,6 +106,10 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
   );
   late final TextEditingController _customModelController =
       TextEditingController(text: widget.config.aiModel);
+  late final TextEditingController _preferredSeedController =
+      TextEditingController();
+  late final TextEditingController _blockedArtistController =
+      TextEditingController();
 
   double? _draftCacheMb;
   bool _clearingCache = false;
@@ -119,6 +123,11 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
   void initState() {
     super.initState();
     _customModelSelected = _shouldShowCustomModelField(widget.config);
+    unawaited(
+      MornyeTrackResolver.instance.ensureMutedLoaded().then((_) {
+        if (mounted) setState(() {});
+      }),
+    );
   }
 
   @override
@@ -155,6 +164,8 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
     _apiKeyController.dispose();
     _baseUrlController.dispose();
     _customModelController.dispose();
+    _preferredSeedController.dispose();
+    _blockedArtistController.dispose();
     super.dispose();
   }
 
@@ -309,6 +320,12 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
     final showCustomModel =
         provider == AiProviderType.openaiCompatible || _customModelSelected;
 
+    final visibleBlockedExts = MornyeTrackResolver
+        .instance
+        .verificationBlockedExtensions
+        .where((id) => !config.ignoredVerificationExtensions.contains(id))
+        .toList(growable: false);
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -333,6 +350,18 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
               ),
             ),
             SettingsSwitchItem(
+              icon: Icons.favorite_outline,
+              title: 'Prioritize Loved songs',
+              subtitle:
+                  'Blend matching hearted tracks and starred artists into similar sessions.',
+              value: config.prioritizeLovedTracks,
+              enabled: widget.enabled,
+              onChanged: (value) => widget.onConfigChanged(
+                config.copyWith(prioritizeLovedTracks: value),
+              ),
+              showDivider: true,
+            ),
+            SettingsSwitchItem(
               icon: Icons.travel_explore,
               title: 'Remote track discovery',
               subtitle:
@@ -344,7 +373,74 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
               ),
               showDivider: true,
             ),
+            SettingsChoiceItem<int>(
+              icon: Icons.fast_forward_outlined,
+              title: 'Skip-ahead buffer',
+              description:
+                  'Songs downloaded ahead so skipping feels instant (2-by-2 background refill).',
+              selected: config.prefetchAheadCount.clamp(4, 8),
+              enabled: widget.enabled,
+              showDivider: true,
+              choices: const [
+                AppChoice<int>(
+                  4,
+                  Icons.speed_outlined,
+                  'Balanced (4 ahead)',
+                  subtitle: 'Lower data usage',
+                ),
+                AppChoice<int>(
+                  6,
+                  Icons.bolt_outlined,
+                  'Fast Skip (6 ahead, Default)',
+                  subtitle: 'Instant skips with 2-by-2 background prefetch',
+                ),
+                AppChoice<int>(
+                  8,
+                  Icons.rocket_launch_outlined,
+                  'Deep Buffer (8 ahead)',
+                  subtitle: 'Best for rapid skipping sessions',
+                ),
+              ],
+              onSelected: (next) => widget.onConfigChanged(
+                config.copyWith(prefetchAheadCount: next),
+              ),
+            ),
             _buildDiscoverySliderRow(context),
+          ],
+        ),
+        const SettingsSectionHeader(title: 'Custom Taste & Filters'),
+        SettingsGroup(
+          connected: true,
+          children: [
+            _TagPreferenceRow(
+              icon: Icons.bookmark_add_outlined,
+              title: 'Preferred artists & songs',
+              subtitle:
+                  'Boost these artists or tracks whenever the session mood matches.',
+              hintText: 'Add artist or track (e.g. Shubh, in the sea)',
+              addTooltip: 'Add preferred artist or song',
+              items: config.customSeedPreferences,
+              controller: _preferredSeedController,
+              enabled: widget.enabled,
+              showDivider: true,
+              onChanged: (next) => widget.onConfigChanged(
+                config.copyWith(customSeedPreferences: next),
+              ),
+            ),
+            _TagPreferenceRow(
+              icon: Icons.block_outlined,
+              title: 'Never play artists',
+              subtitle:
+                  'Exclude these artists from Smart Shuffle suggestions and AI picks.',
+              hintText: 'Add artist to block',
+              addTooltip: 'Block artist from Smart Shuffle',
+              items: config.blockedArtists,
+              controller: _blockedArtistController,
+              enabled: widget.enabled,
+              onChanged: (next) => widget.onConfigChanged(
+                config.copyWith(blockedArtists: next),
+              ),
+            ),
           ],
         ),
         const SettingsSectionHeader(title: 'Rolling Temp Cache'),
@@ -386,11 +482,9 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
                 config.copyWith(preferredProvider: next),
               ),
             ),
-            if (MornyeTrackResolver
-                .instance
-                .verificationBlockedExtensions
-                .isNotEmpty)
-              _buildVerificationPromptRow(context, config),
+            if (visibleBlockedExts.isNotEmpty ||
+                config.ignoredVerificationExtensions.isNotEmpty)
+              _buildVerificationPromptRow(context, config, visibleBlockedExts),
             SettingsChoiceItem<String>(
               icon: Icons.wifi,
               title: 'Wi-Fi Audio Quality',
@@ -589,57 +683,111 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
   Widget _buildVerificationPromptRow(
     BuildContext context,
     SmartShuffleConfig config,
+    List<String> visibleBlocked,
   ) {
-    final blocked = MornyeTrackResolver.instance.verificationBlockedExtensions;
-    final targetExt = blocked.contains(config.preferredProvider)
-        ? config.preferredProvider
-        : blocked.first;
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          AppIcon(
-            Icons.verified_user_outlined,
-            size: 20,
-            color: theme.colorScheme.primary,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          for (final extId in visibleBlocked)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  AppIcon(
+                    Icons.verified_user_outlined,
+                    size: 20,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Verification needed: $extId',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          'Skipped until verified once, or permanently skip it.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: widget.enabled
+                        ? () {
+                            final next = <String>{
+                              ...config.ignoredVerificationExtensions,
+                              extId,
+                            }.toList(growable: false);
+                            widget.onConfigChanged(
+                              config.copyWith(
+                                ignoredVerificationExtensions: next,
+                              ),
+                            );
+                          }
+                        : null,
+                    child: const Text('Skip'),
+                  ),
+                  const SizedBox(width: 4),
+                  ExpressiveButton(
+                    onPressed: widget.enabled
+                        ? () async {
+                            final ok = await openVerificationAndAwaitGrant(
+                              extId,
+                              browserMode: 'in_app_first',
+                            );
+                            if (ok) {
+                              MornyeTrackResolver.instance
+                                  .clearVerificationCooldown(extId);
+                              if (mounted) setState(() {});
+                            }
+                          }
+                        : null,
+                    child: const Text('Verify Once'),
+                  ),
+                ],
+              ),
+            ),
+          if (config.ignoredVerificationExtensions.isNotEmpty)
+            Row(
               children: [
-                Text(
-                  'Signed-session verification needed',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+                Expanded(
+                  child: Text(
+                    'Permanently skipped: ${config.ignoredVerificationExtensions.join(', ')}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-                Text(
-                  'Skipped in Smart Shuffle until verified: ${blocked.join(', ')}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
+                TextButton(
+                  onPressed: widget.enabled
+                      ? () {
+                          for (final id
+                              in config.ignoredVerificationExtensions) {
+                            MornyeTrackResolver.instance
+                                .clearVerificationCooldown(id);
+                          }
+                          widget.onConfigChanged(
+                            config.copyWith(
+                              ignoredVerificationExtensions: const <String>[],
+                            ),
+                          );
+                        }
+                      : null,
+                  child: const Text('Re-enable'),
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: 8),
-          ExpressiveButton(
-            onPressed: () async {
-              final ok = await openVerificationAndAwaitGrant(
-                targetExt,
-                browserMode: 'in_app_first',
-              );
-              if (ok) {
-                MornyeTrackResolver.instance.clearVerificationCooldown(
-                  targetExt,
-                );
-                if (mounted) setState(() {});
-              }
-            },
-            child: const Text('Verify'),
-          ),
         ],
       ),
     );
@@ -1464,6 +1612,138 @@ class _MornyeRowDivider extends StatelessWidget {
       indent: tokens.rowPaddingH,
       endIndent: tokens.rowPaddingH,
       color: Theme.of(context).colorScheme.outlineVariant,
+    );
+  }
+}
+
+class _TagPreferenceRow extends StatelessWidget {
+  const _TagPreferenceRow({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.hintText,
+    required this.addTooltip,
+    required this.items,
+    required this.controller,
+    required this.enabled,
+    required this.onChanged,
+    this.showDivider = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String hintText;
+  final String addTooltip;
+  final List<String> items;
+  final TextEditingController controller;
+  final bool enabled;
+  final ValueChanged<List<String>> onChanged;
+  final bool showDivider;
+
+  void _commitValue() {
+    final trimmed = controller.text.trim();
+    if (trimmed.isEmpty) return;
+    final lower = trimmed.toLowerCase();
+    if (items.any((existing) => existing.toLowerCase() == lower)) {
+      controller.clear();
+      return;
+    }
+    onChanged(<String>[...items, trimmed]);
+    controller.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            tokens.rowPaddingH,
+            tokens.gapSm,
+            tokens.rowPaddingH,
+            tokens.gapMd,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  AppIcon(
+                    icon,
+                    size: 20,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title, style: theme.textTheme.bodyLarge),
+                        Text(
+                          subtitle,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: IgnorePointer(
+                      ignoring: !enabled,
+                      child: Opacity(
+                        opacity: enabled ? 1.0 : 0.5,
+                        child: AppTextField(
+                          controller: controller,
+                          hint: hintText,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => _commitValue(),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  AppIconButton(
+                    tooltip: addTooltip,
+                    onPressed: enabled ? _commitValue : null,
+                    icon: const AppIcon(Icons.add, size: 20),
+                  ),
+                ],
+              ),
+              if (items.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final item in items)
+                      InputChip(
+                        label: Text(item),
+                        onDeleted: enabled
+                            ? () => onChanged(
+                                items
+                                    .where((existing) => existing != item)
+                                    .toList(growable: false),
+                              )
+                            : null,
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        _MornyeRowDivider(show: showDivider),
+      ],
     );
   }
 }

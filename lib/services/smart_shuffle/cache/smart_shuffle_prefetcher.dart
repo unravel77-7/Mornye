@@ -164,8 +164,8 @@ class SmartShufflePrefetcher {
     }
 
     final aheadCount = config.prefetchAheadCount > 0
-        ? config.prefetchAheadCount.clamp(3, 4)
-        : 4;
+        ? config.prefetchAheadCount.clamp(3, 8)
+        : SmartShuffleConfig.defaultPrefetchAheadCount;
     final future = _runPrefetchWindow(
       windowKey: windowKey,
       activeTrackKey: activeTrackKey,
@@ -192,13 +192,14 @@ class SmartShufflePrefetcher {
     required List<SmartShuffleCandidate> candidates,
     required SmartShuffleConfig config,
     int? maxCount,
+    bool raceFastest = false,
     Future<void> Function(SmartShuffleCandidate verified)? onVerified,
   }) async {
     final targetCount =
         maxCount ??
         (config.prefetchAheadCount > 0
-            ? config.prefetchAheadCount.clamp(3, 4)
-            : 4);
+            ? config.prefetchAheadCount.clamp(3, 8)
+            : SmartShuffleConfig.defaultPrefetchAheadCount);
     if (targetCount <= 0 || candidates.isEmpty) {
       return const <SmartShuffleCandidate>[];
     }
@@ -229,7 +230,11 @@ class SmartShufflePrefetcher {
         final candidate = eligible[idx];
         final trackKey = candidate.trackKey;
 
-        final playablePath = await _verifySingleCandidate(candidate, config);
+        final playablePath = await _verifySingleCandidate(
+          candidate,
+          config,
+          raceFastest: raceFastest,
+        );
         if (playablePath == null) {
           markFailed(trackKey);
           if (candidate.id.isNotEmpty && candidate.id != trackKey) {
@@ -266,11 +271,13 @@ class SmartShufflePrefetcher {
   Future<SmartShuffleCandidate?> pickNextVerified({
     required List<SmartShuffleCandidate> candidates,
     required SmartShuffleConfig config,
+    bool raceFastest = false,
   }) async {
     final verified = await verifyBeforeQueue(
       candidates: candidates,
       config: config,
       maxCount: 1,
+      raceFastest: raceFastest,
     );
     return verified.isEmpty ? null : verified.first;
   }
@@ -324,13 +331,15 @@ class SmartShufflePrefetcher {
 
   Future<String?> _verifySingleCandidate(
     SmartShuffleCandidate candidate,
-    SmartShuffleConfig config,
-  ) async {
+    SmartShuffleConfig config, {
+    bool raceFastest = false,
+  }) async {
     try {
       final path = await _resolver.resolvePlayableSource(
         candidate: candidate,
         cache: _cache,
         config: config,
+        raceFastest: raceFastest,
       );
       if (path == null || path.trim().isEmpty) {
         _log.d('Candidate unavailable during verify-before-queue: ${candidate.title}');

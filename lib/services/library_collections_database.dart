@@ -698,6 +698,26 @@ class LibraryCollectionsDatabase {
     ),
   );
 
+  /// Starred favorite artist names, the most recently starred first.
+  Future<List<String>> loadFavoriteArtistNames({int limit = 100}) async {
+    final rows = await (await database).rawQuery(
+      'SELECT artist_json FROM $_tableFavoriteArtists '
+      'ORDER BY added_at DESC, rowid DESC LIMIT ?',
+      [limit],
+    );
+    final names = <String>[];
+    for (final row in rows) {
+      final raw = row['artist_json'] as String?;
+      if (raw == null || raw.isEmpty) continue;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final name = decoded['name']?.toString().trim() ?? '';
+        if (name.isNotEmpty) names.add(name);
+      }
+    }
+    return names;
+  }
+
   Future<bool> containsLovedTrack(String trackKey) async =>
       (await (await database).rawQuery(
         'SELECT 1 FROM $_tableLoved WHERE track_key = ? LIMIT 1',

@@ -9,6 +9,7 @@ import 'package:mornye/services/network_storage_service.dart';
 import 'package:mornye/services/smart_shuffle/models/smart_shuffle_interfaces.dart';
 import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
 import 'package:mornye/services/smart_shuffle/smart_shuffle_debug_log.dart';
+import 'package:mornye/services/streaming/stream_playlist.dart';
 import 'package:mornye/utils/logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -200,7 +201,12 @@ class TempTrackCache implements TempTrackCacheInterface {
           tempFilePath,
         );
       }
-      if (!await isValidPlayableAudioFile(sourceFile)) {
+      final rawExt = _extractExtension(tempFilePath);
+      final sniffedExt = await sniffNormalizedExtension(
+        sourceFile,
+        declaredExtension: rawExt,
+      );
+      if (sniffedExt == null) {
         SmartShuffleDebugLog.instance.log(
           'Cache',
           'Rejected invalid/corrupt temp file ($trackKey)',
@@ -211,7 +217,7 @@ class TempTrackCache implements TempTrackCacheInterface {
         );
       }
 
-      final ext = _extractExtension(tempFilePath) ?? '.audio';
+      final ext = sniffedExt;
       final targetName = _uniqueFileName(trackKey, ext);
       final targetFile = File(p.join(_rootDir!.path, targetName));
 
@@ -398,7 +404,11 @@ class TempTrackCache implements TempTrackCacheInterface {
           partFile.path,
         );
       }
-      if (!await isValidPlayableAudioFile(partFile)) {
+      final sniffedExt = await sniffNormalizedExtension(
+        partFile,
+        declaredExtension: resolvedExt,
+      );
+      if (sniffedExt == null) {
         SmartShuffleDebugLog.instance.log(
           'Cache',
           'Rejected non-audio download payload ($trackKey)',
@@ -409,7 +419,7 @@ class TempTrackCache implements TempTrackCacheInterface {
         );
       }
 
-      final finalExt = resolvedExt ?? '.audio';
+      final finalExt = sniffedExt;
       final finalName = _uniqueFileName(trackKey, finalExt);
       final finalFile = File(p.join(root.path, finalName));
 
@@ -877,89 +887,88 @@ class TempTrackCache implements TempTrackCacheInterface {
     }
   }
 
-  /// Validates that [file] is non-empty (>= 4 KB), not an HTML/XML/JSON error
-  /// document, and begins with a recognizable audio container/frame header.
-  static Future<bool> isValidPlayableAudioFile(File file) async {
+  /// Sniffs the real audio container extension from [file]'s leading bytes,
+  /// returning null if [file] is < 4 KB, looks like an HTML/XML/JSON/M3U8
+  /// response, or does not start with a valid audio container/frame header.
+  static Future<String?> sniffNormalizedExtension(
+    File file, {
+    String? declaredExtension,
+  }) async {
     try {
-      if (!await file.exists()) return false;
+      if (!await file.exists()) return null;
       final size = await file.length();
-      if (size < 4096) return false;
+      if (size < 4096) return null;
       final raf = await file.open();
       late final List<int> header;
       try {
-        header = await raf.read(16);
+        header = await raf.read(512);
       } finally {
         await raf.close();
       }
-      if (header.length < 12) return false;
+      if (header.length < 12) return null;
 
+      var offset = 0;
+      if (header.length >= 3 &&
+          header[0] == 0xEF &&
+          header[1] == 0xBB &&
+          header[2] == 0xBF) {
+        offset = 3;
+      }
       final asciiStart = String.fromCharCodes(
-        header.take(12),
+        header.skip(offset).take(64),
       ).trimLeft().toLowerCase();
       if (asciiStart.startsWith('<') ||
           asciiStart.startsWith('{') ||
-          asciiStart.startsWith('[')) {
-        return false;
+          asciiStart.startsWith('[') ||
+          asciiStart.startsWith('#extm3u')) {
+        return null;
       }
 
-      // FLAC ("fLaC")
-      if (header[0] == 0x66 &&
-          header[1] == 0x4C &&
-          header[2] == 0x61 &&
-          header[3] == 0x43) {
-        return true;
+      final mime = StreamPlaylists.sniffAudioType(header);
+      final normalizedDeclared = _normalizeExtension(declaredExtension);
+      switch (mime) {
+        case 'audio/flac':
+          return '.flac';
+        case 'audio/mp4':
+          return '.m4a';
+        case 'audio/mpeg':
+          return '.mp3';
+        case 'audio/aac':
+          return '.aac';
+        case 'audio/wav':
+          return '.wav';
+        case 'audio/webm':
+          return '.webm';
+        case 'audio/ogg':
+          final asciiHeader = String.fromCharCodes(header.take(96));
+          if (asciiHeader.contains('OpusHead')) return '.opus';
+          return normalizedDeclared == '.opus' ? '.opus' : '.ogg';
       }
-      // Ogg / Opus / Vorbis ("OggS")
-      if (header[0] == 0x4F &&
-          header[1] == 0x67 &&
-          header[2] == 0x67 &&
-          header[3] == 0x53) {
-        return true;
-      }
-      // WebM / Matroska / EBML (0x1A 0x45 0xDF 0xA3)
-      if (header[0] == 0x1A &&
-          header[1] == 0x45 &&
-          header[2] == 0xDF &&
-          header[3] == 0xA3) {
-        return true;
-      }
-      // WAV ("RIFF") or AIFF ("FORM")
-      if ((header[0] == 0x52 &&
-              header[1] == 0x49 &&
-              header[2] == 0x46 &&
-              header[3] == 0x46) ||
-          (header[0] == 0x46 &&
-              header[1] == 0x4F &&
-              header[2] == 0x52 &&
-              header[3] == 0x4D)) {
-        return true;
-      }
-      // MP4 / M4A / ALAC ("....ftyp")
-      if (header[4] == 0x66 &&
-          header[5] == 0x74 &&
-          header[6] == 0x79 &&
-          header[7] == 0x70) {
-        return true;
-      }
-      // MP3 ("ID3")
-      if (header[0] == 0x49 && header[1] == 0x44 && header[2] == 0x33) {
-        return true;
-      }
-      // MPEG / AAC ADTS frame sync (0xFF 0xE0+)
-      if (header[0] == 0xFF && (header[1] & 0xE0) == 0xE0) {
-        return true;
+
+      // AIFF ("FORM")
+      if (header[0] == 0x46 &&
+          header[1] == 0x4F &&
+          header[2] == 0x52 &&
+          header[3] == 0x4D) {
+        return '.aiff';
       }
       // ASF / WMA GUID header (30 26 B2 75)
       if (header[0] == 0x30 &&
           header[1] == 0x26 &&
           header[2] == 0xB2 &&
           header[3] == 0x75) {
-        return true;
+        return '.wma';
       }
-      return false;
+      return null;
     } catch (_) {
-      return false;
+      return null;
     }
+  }
+
+  /// Validates that [file] is non-empty (>= 4 KB), not an HTML/XML/JSON/M3U8
+  /// error document, and begins with a recognizable audio container/frame header.
+  static Future<bool> isValidPlayableAudioFile(File file) async {
+    return (await sniffNormalizedExtension(file)) != null;
   }
 }
 
