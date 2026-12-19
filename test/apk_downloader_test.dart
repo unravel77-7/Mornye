@@ -40,9 +40,11 @@ void main() {
         addTearDown(client.close);
         final progress = <(int, int)>[];
         final clock = Stopwatch()..start();
+        final bytes = chunks.expand((chunk) => chunk).toList();
         final path = await ApkDownloader.downloadApk(
-          url: 'https://updates.example.test/update.apk',
+          url: 'https://release-assets.githubusercontent.com/update.apk',
           version: 'burst',
+          expectedSha256: sha256.convert(bytes).toString(),
           client: client,
           downloadDirectory: directory,
           onProgress: (received, length) => progress.add((received, length)),
@@ -83,8 +85,11 @@ void main() {
       addTearDown(client.close);
       final progress = <int>[];
       final path = await ApkDownloader.downloadApk(
-        url: 'https://updates.example.test/update.apk',
+        url: 'https://release-assets.githubusercontent.com/update.apk',
         version: 'slow',
+        expectedSha256: sha256
+            .convert(const [0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4, 5, 6])
+            .toString(),
         client: client,
         downloadDirectory: directory,
         onProgress: (received, _) => progress.add(received),
@@ -109,7 +114,7 @@ void main() {
       ...List.generate(64, (i) => i),
     ];
     const version = '5.0.0';
-    const url = 'https://updates.example.test/Mornye.apk';
+    const url = 'https://github.com/mornyeapp/Mornye/releases/download/v5.0.0/Mornye.apk';
     final finalPath = p.join(directory.path, 'Mornye-$version.apk');
     final part = File('$finalPath.part');
     await part.writeAsBytes(payload.sublist(0, 12));
@@ -181,7 +186,7 @@ void main() {
         (request) async => http.Response.bytes(payload, 200, request: request),
       );
       final downloaded = await ApkDownloader.downloadApk(
-        url: 'https://updates.example.test/update.apk',
+        url: 'https://release-assets.githubusercontent.com/update.apk',
         version: 'native',
         expectedSha256: expected,
         client: client,
@@ -191,7 +196,7 @@ void main() {
       expect(await File(downloaded!).readAsBytes(), payload);
       nativeDigest = '0' * 64;
       final rejected = await ApkDownloader.downloadApk(
-        url: 'https://updates.example.test/update.apk',
+        url: 'https://release-assets.githubusercontent.com/update.apk',
         version: 'mismatch',
         expectedSha256: expected,
         client: client,
@@ -209,4 +214,38 @@ void main() {
       );
     },
   );
+
+  test('rejects missing SHA-256 and disallowed download hosts', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'mornye-reject-test-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final payload = <int>[0x50, 0x4b, 0x03, 0x04, 1, 2, 3];
+    final validDigest = sha256.convert(payload).toString();
+    var requests = 0;
+    final client = MockClient((request) async {
+      requests++;
+      return http.Response.bytes(payload, 200, request: request);
+    });
+    expect(
+      await ApkDownloader.downloadApk(
+        url: 'https://release-assets.githubusercontent.com/update.apk',
+        version: 'no-sha',
+        client: client,
+        downloadDirectory: directory,
+      ),
+      isNull,
+    );
+    expect(
+      await ApkDownloader.downloadApk(
+        url: 'https://updates.example.test/update.apk',
+        version: 'bad-host',
+        expectedSha256: validDigest,
+        client: client,
+        downloadDirectory: directory,
+      ),
+      isNull,
+    );
+    expect(requests, 0);
+  });
 }

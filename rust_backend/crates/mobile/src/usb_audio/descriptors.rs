@@ -249,7 +249,14 @@ pub fn clock_source(
 
 /// Bytes of queued audio for 1.5 s at `rate` frames a second, whole frames.
 pub fn queue_bytes(rate: u32, frame: usize) -> usize {
-    (rate as usize * 3 / 2 * frame).max(256 * 1024) / frame.max(1) * frame.max(1)
+    let f = frame.max(1);
+    let target = (rate as usize)
+        .checked_mul(3)
+        .map(|n| n / 2)
+        .and_then(|n| n.checked_mul(frame))
+        .unwrap_or(usize::MAX)
+        .max(256 * 1024);
+    (target / f) * f
 }
 
 /// The rates a UAC2 clock source lists in its RANGE reply: a 2-byte count,

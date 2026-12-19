@@ -49,6 +49,10 @@ fn scan(
         return Ok(stats);
     };
     let mut followed_links = HashSet::new();
+    let mut visited_dirs = HashSet::new();
+    if follow_links && let Ok(canonical) = path.canonicalize() {
+        visited_dirs.insert(canonical);
+    }
     let mut stack = vec![DirectoryFrame {
         entries,
         followed_link: None,
@@ -98,6 +102,14 @@ fn scan(
                 .checked_add(metadata.len())
                 .ok_or("Directory size overflow")?;
         } else if kind.is_dir() {
+            if follow_links {
+                let Ok(canonical) = path.canonicalize() else {
+                    continue;
+                };
+                if !visited_dirs.insert(canonical) {
+                    continue;
+                }
+            }
             let followed_link = if file_type.is_symlink() {
                 // Dart visits a link once per recursive descent. Tracking
                 // target directories instead would undercount ordinary paths
@@ -227,7 +239,7 @@ mod tests {
         );
         assert_eq!(
             execute(&request(root.path(), true), &|| Ok(())).unwrap(),
-            json!({"file_count": 8, "total_size_bytes": 24})
+            json!({"file_count": 2, "total_size_bytes": 6})
         );
         let alias = root.path().with_extension("alias");
         symlink(root.path(), &alias).unwrap();

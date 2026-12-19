@@ -241,6 +241,29 @@ class UpdateChecker {
       ? AppInfo.githubRepo
       : AppInfo.desktopGithubRepo;
 
+  static const allowedDownloadHosts = {
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+  };
+
+  /// Returns true only for HTTPS URLs on GitHub release domains without userInfo.
+  static bool isAllowedDownloadUri(Uri? uri) =>
+      uri != null &&
+      uri.scheme == 'https' &&
+      uri.userInfo.isEmpty &&
+      allowedDownloadHosts.contains(uri.host.toLowerCase());
+
+  static bool isAllowedReleasePageUrl(String? url) {
+    if (url == null || url.isEmpty) return false;
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+        uri.scheme == 'https' &&
+        uri.userInfo.isEmpty &&
+        uri.host.toLowerCase() == 'github.com';
+  }
+
   /// Installed versions this many stable releases (or more) behind must
   /// update before continuing to use the app.
   static const int forceUpdateThreshold = 3;
@@ -396,9 +419,10 @@ class UpdateChecker {
       }
 
       final body = releaseData['body'] as String? ?? 'No changelog available';
-      final htmlUrl =
-          releaseData['html_url'] as String? ??
-          'https://github.com/$_releaseRepo/releases';
+      final rawHtmlUrl = releaseData['html_url'] as String?;
+      final htmlUrl = isAllowedReleasePageUrl(rawHtmlUrl)
+          ? rawHtmlUrl!
+          : 'https://github.com/$_releaseRepo/releases';
 
       final releaseAssets = _collectReleaseAssets(
         releaseData['assets'] as List<dynamic>? ?? const [],
@@ -432,7 +456,26 @@ class UpdateChecker {
 
       final assets = _collectApkAssets(releaseAssets);
       final selectedAsset = await _selectApkForCurrentDevice(assets);
-      final apkUrl = selectedAsset?.url;
+      var apkUrl = selectedAsset?.url;
+      var apkSha256 = selectedAsset?.sha256;
+      final checksumsUrl = _checksumsAsset(releaseAssets)?.url;
+      if (selectedAsset != null && checksumsUrl != null) {
+        final checksumsSha = await _fetchChecksumForAsset(
+          checksumsUrl,
+          selectedAsset.name,
+        );
+        if (checksumsSha != null &&
+            apkSha256 != null &&
+            checksumsSha != apkSha256) {
+          _log.e(
+            'SHA256SUMS.txt and GitHub digest disagree for ${selectedAsset.name}',
+          );
+          apkUrl = null;
+          apkSha256 = null;
+        } else {
+          apkSha256 = checksumsSha ?? apkSha256;
+        }
+      }
 
       _log.i(
         'Update available: $latestVersion (prerelease: $isPrerelease, '
@@ -445,7 +488,8 @@ class UpdateChecker {
         changelog: body,
         downloadUrl: htmlUrl,
         apkDownloadUrl: apkUrl,
-        apkSha256: selectedAsset?.sha256,
+        apkSha256: apkSha256,
+        checksumsUrl: checksumsUrl,
         releasesBehind: releasesBehind,
       );
     } catch (e) {
@@ -496,15 +540,15 @@ class UpdateChecker {
 
       final downloadUrl = assetMap['browser_download_url'] as String?;
       final uri = downloadUrl != null ? Uri.tryParse(downloadUrl) : null;
-      if (uri == null || uri.scheme != 'https') {
-        _log.w('Skipping non-HTTPS asset URL: $downloadUrl');
+      if (!isAllowedDownloadUri(uri)) {
+        _log.w('Skipping disallowed asset URL: $downloadUrl');
         continue;
       }
 
       releaseAssets.add(
         ReleaseAsset(
           name: name,
-          url: uri.toString(),
+          url: uri!.toString(),
           sha256: _normalizeAssetDigest(assetMap['digest']?.toString()),
         ),
       );
@@ -593,6 +637,31 @@ class UpdateChecker {
       case UpdateInstallKind.apk:
       case UpdateInstallKind.releasePage:
         return null;
+    }
+  }
+
+  Future<String?> _fetchChecksumForAsset(
+    String checksumsUrl,
+    String assetName,
+  ) async {
+    final uri = Uri.tryParse(checksumsUrl);
+    if (!isAllowedDownloadUri(uri)) return null;
+    try {
+      final response = await (_client?.get ?? http.get)(
+        uri!,
+      ).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) {
+        _log.w('SHA256SUMS.txt returned ${response.statusCode}');
+        return null;
+      }
+      if (response.bodyBytes.length > 1024 * 1024) {
+        _log.w('SHA256SUMS.txt exceeded 1 MiB limit');
+        return null;
+      }
+      return sha256FromChecksums(response.body, assetName);
+    } catch (e) {
+      _log.w('Failed to fetch SHA256SUMS.txt: $e');
+      return null;
     }
   }
 

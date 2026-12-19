@@ -82,7 +82,7 @@ class RemoteAnnouncement {
       message: _readString(json['message']),
       ctaEnabled: _readBool(json['cta_enabled'] ?? json['ctaEnabled']),
       ctaLabel: _readNullableString(json['cta_label'] ?? json['ctaLabel']),
-      ctaUrl: _readNullableString(json['cta_url'] ?? json['ctaUrl']),
+      ctaUrl: _readHttpsUrl(json['cta_url'] ?? json['ctaUrl']),
       dismissible: json['dismissible'] as bool? ?? true,
       startsAt: _readDate(json['starts_at'] ?? json['startsAt']),
       endsAt: _readDate(json['ends_at'] ?? json['endsAt']),
@@ -102,8 +102,7 @@ class RemoteAnnouncement {
       ctaEnabled &&
       ctaLabel != null &&
       ctaLabel!.isNotEmpty &&
-      ctaUrl != null &&
-      ctaUrl!.isNotEmpty;
+      isValidRemoteHttpsUrl(ctaUrl);
 
   bool isActive({DateTime? now, String currentVersion = AppInfo.version}) {
     if (!enabled || id.isEmpty || title.isEmpty || message.isEmpty) {
@@ -337,7 +336,7 @@ class DonateMethod {
       id: _readString(json['id']),
       title: _readString(json['title'] ?? json['label']),
       subtitle: _readString(json['subtitle']),
-      url: _readNullableString(json['url']),
+      url: _readHttpsUrl(json['url']),
       walletAddress: _readNullableString(
         json['wallet_address'] ?? json['walletAddress'],
       ),
@@ -350,7 +349,7 @@ class DonateMethod {
 
   bool get isWallet => walletAddress != null && walletAddress!.isNotEmpty;
 
-  bool get isLink => url != null && url!.isNotEmpty;
+  bool get isLink => isValidRemoteHttpsUrl(url);
 
   bool get isValid => id.isNotEmpty && title.isNotEmpty && (isLink || isWallet);
 }
@@ -505,6 +504,20 @@ double? _readFiniteNumber(Object? value) {
       ? double.tryParse(value)
       : null;
   return number != null && number.isFinite ? number : null;
+}
+
+bool isValidRemoteHttpsUrl(String? raw) {
+  if (raw == null || raw.isEmpty) return false;
+  final uri = Uri.tryParse(raw);
+  return uri != null &&
+      uri.scheme == 'https' &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty;
+}
+
+String? _readHttpsUrl(Object? value) {
+  final text = _readNullableString(value);
+  return isValidRemoteHttpsUrl(text) ? text : null;
 }
 
 String? _readNullableString(Object? value) {

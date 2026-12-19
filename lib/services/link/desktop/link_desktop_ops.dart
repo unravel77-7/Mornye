@@ -28,12 +28,14 @@ bool linkOpenableUrl(String url) {
   return !scheme.startsWith('http') || uri.host.isNotEmpty;
 }
 
-/// Opens [url] as if it had been shared with the app: `mornye://` links go
-/// to the deep link inbox, anything else to the shell's shared link
-/// handler, which resolves it on the Search page.
+/// Opens [url] as if it had been shared with the app: `mornye://` auth
+/// callbacks go to the deep link inbox, while share links and other URLs go
+/// to the shell's shared link handler.
 Future<void> linkOpenSharedUrl(String url) async {
   final uri = Uri.tryParse(url);
-  if (uri != null && DesktopDeepLinks.isAppLink(uri)) {
+  if (uri != null &&
+      DesktopDeepLinks.isAppLink(uri) &&
+      !MornyeShareLink.isShareLink(uri)) {
     await PlatformBridge.queueExtensionCallbackUrl(url);
     return;
   }

@@ -44,8 +44,14 @@ impl ExtensionManager {
         timeout_ms: u64,
     ) -> Result<String, ManagerError> {
         let lease = self.post_process_lease(&input)?;
-        self.post_process_hook(id, &input, &metadata, hook, timeout_ms, lease)
-            .map(|value| value.to_string())
+        let result = self.post_process_hook(id, &input, &metadata, hook, timeout_ms, lease)?;
+        if result["success"] == true {
+            let entry = self.get(id)?;
+            if let Err(err) = self.validate_post_process_result(&entry, &input, &result) {
+                return Ok(failed(format!("unsafe post-process result: {err}")).to_string());
+            }
+        }
+        Ok(result.to_string())
     }
 
     fn post_process_lease(

@@ -36,11 +36,40 @@ pub(super) fn update_explicit_cookies(headers: &mut HeaderMap, response: &Header
     }
 }
 
-pub(super) fn forward_sensitive_headers(original: &str, target: &str) -> bool {
-    let original = original.to_lowercase();
-    let target = target.to_lowercase();
+pub(super) fn has_sensitive_headers(headers: &HeaderMap) -> bool {
+    [
+        header::AUTHORIZATION,
+        header::WWW_AUTHENTICATE,
+        header::COOKIE,
+        header::PROXY_AUTHORIZATION,
+        header::PROXY_AUTHENTICATE,
+    ]
+    .iter()
+    .any(|name| headers.contains_key(name))
+        || headers.contains_key("cookie2")
+}
+
+fn effective_port(url: &UrlParts) -> &str {
+    url.port
+        .as_deref()
+        .filter(|port| !port.is_empty())
+        .unwrap_or(match url.scheme.as_str() {
+            "https" => "443",
+            "http" => "80",
+            _ => "",
+        })
+}
+
+pub(super) fn forward_sensitive_headers(original: &UrlParts, target: &UrlParts) -> bool {
+    if original.scheme != target.scheme || effective_port(original) != effective_port(target) {
+        return false;
+    }
+    let original = original.hostname.to_lowercase();
+    let target = target.hostname.to_lowercase();
     original == target
-        || (!target.contains([':', '%']) && target.ends_with(&format!(".{original}")))
+        || (!original.is_empty()
+            && !target.contains([':', '%'])
+            && target.ends_with(&format!(".{original}")))
 }
 
 pub(super) fn canonical_header(name: &str) -> String {

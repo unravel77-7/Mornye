@@ -213,7 +213,7 @@ build_deb() {
       > "$shlib_dir/debian/control"
     local elf_files=()
     while IFS= read -r -d '' candidate; do
-      if head -c 4 "$candidate" | grep -q 'ELF'; then
+      if [[ "$(od -An -tx1 -N4 "$candidate" 2>/dev/null | tr -d ' \n')" == "7f454c46" ]]; then
         elf_files+=("$candidate")
       fi
     done < <(find "$root/usr/lib/$BINARY_NAME" -type f -print0)

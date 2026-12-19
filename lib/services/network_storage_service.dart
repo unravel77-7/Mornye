@@ -931,6 +931,26 @@ class NetworkStorageService {
     ..idleTimeout = timeout
     ..autoUncompress = false;
 
+  final _pinnedClients = Expando<bool>();
+  final _rejectedCertificates = Expando<NetworkCertificateException>();
+
+  void _configureCertificatePinning(HttpClient client, NetworkConnection c) {
+    if (_pinnedClients[client] == true) return;
+    _pinnedClients[client] = true;
+    client.badCertificateCallback = (certificate, host, port) {
+      if (c.root.scheme != 'https' || host != c.root.host || port != c.root.port) {
+        return false;
+      }
+      final presented = NetworkCertificateException.fromCertificate(
+        c.root,
+        certificate,
+      );
+      if (c.trustedCertificateSha256 == presented.fingerprint) return true;
+      _rejectedCertificates[client] = presented;
+      return false;
+    };
+  }
+
   HttpClient _readClient(
     NetworkConnection connection, {
     bool playback = false,
@@ -950,6 +970,7 @@ class NetworkStorageService {
     final client =
         _readClients.remove(key) ??
         (_client()..maxConnectionsPerHost = key.playback ? 2 : 6);
+    _configureCertificatePinning(client, connection);
     while (_readClients.length >= 8) {
       _readClients.remove(_readClients.keys.first)!.close();
     }
@@ -984,22 +1005,8 @@ class NetworkStorageService {
     void Function(int)? progress,
   }) async {
     await _ensureAccess(uri);
-    NetworkCertificateException? rejectedCertificate;
-    client.badCertificateCallback = (certificate, host, port) {
-      if (uri.scheme != 'https' ||
-          uri.origin != c.root.origin ||
-          host != c.root.host ||
-          port != c.root.port) {
-        return false;
-      }
-      final presented = NetworkCertificateException.fromCertificate(
-        uri,
-        certificate,
-      );
-      if (c.trustedCertificateSha256 == presented.fingerprint) return true;
-      rejectedCertificate = presented;
-      return false;
-    };
+    _configureCertificatePinning(client, c);
+    _rejectedCertificates[client] = null;
     final HttpClientRequest request;
     try {
       var expired = false;
@@ -1015,7 +1022,9 @@ class NetworkStorageService {
         },
       );
     } on HandshakeException {
-      if (rejectedCertificate != null) throw rejectedCertificate!;
+      final rejectedCertificate = _rejectedCertificates[client];
+      _rejectedCertificates[client] = null;
+      if (rejectedCertificate != null) throw rejectedCertificate;
       rethrow;
     }
     request.followRedirects = false;
@@ -1085,7 +1094,9 @@ class NetworkStorageService {
               },
             );
     } on HandshakeException {
-      if (rejectedCertificate != null) throw rejectedCertificate!;
+      final rejectedCertificate = _rejectedCertificates[client];
+      _rejectedCertificates[client] = null;
+      if (rejectedCertificate != null) throw rejectedCertificate;
       rethrow;
     }
     if ([301, 302, 307, 308].contains(response.statusCode) ||
@@ -1155,6 +1166,7 @@ class NetworkStorageService {
           username: c.username,
           password: c.password,
           domain: c.domain,
+          encrypt: c.smbEncrypt,
           timeout: timeout,
         ).timeout(timeout);
         return _sorted([
@@ -1476,14 +1488,6 @@ class NetworkStorageService {
       }, bytes: bytes);
       entries = result['entries'] as List;
     } on MissingPluginException {
-      return compute(_parseNetworkListingInBackground, {
-        'protocol': connection.protocol.name,
-        'address': connection.address,
-        'path': path,
-        'bytes': bytes,
-      });
-    } on PlatformException catch (error) {
-      if (error.message?.contains('XML nesting exceeds') != true) rethrow;
       return compute(_parseNetworkListingInBackground, {
         'protocol': connection.protocol.name,
         'address': connection.address,

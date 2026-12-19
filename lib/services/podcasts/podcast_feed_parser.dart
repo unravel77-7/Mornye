@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:html/parser.dart' as html;
@@ -232,15 +233,40 @@ String? _attr(XmlElement? element, String name) {
   return null;
 }
 
+/// Returns true only for HTTP/HTTPS URLs with a non-empty host that do not
+/// target cloud metadata, link-local, or unspecified IP addresses.
+bool isAllowedPodcastUri(Uri? uri) {
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty) {
+    return false;
+  }
+  final lower = uri.host.toLowerCase();
+  if (lower == 'metadata.google.internal') return false;
+  final address = InternetAddress.tryParse(uri.host);
+  if (address != null) {
+    final raw = address.rawAddress;
+    if (address.type == InternetAddressType.IPv4 && raw.length == 4) {
+      if (raw[0] == 0) return false;
+      if (raw[0] == 169 && raw[1] == 254) return false;
+    } else if (address.type == InternetAddressType.IPv6 && raw.length == 16) {
+      if (raw.every((b) => b == 0)) return false;
+      if (raw[0] == 0xfe && (raw[1] & 0xc0) == 0x80) return false;
+    }
+  }
+  return true;
+}
+
 String? _resolve(Uri base, String? value) {
   if (value == null) return null;
   final trimmed = value.trim();
   if (trimmed.isEmpty) return null;
   final uri = Uri.tryParse(trimmed);
   if (uri == null) return null;
-  if (uri.hasScheme) return uri.toString();
+  if (uri.hasScheme) return isAllowedPodcastUri(uri) ? uri.toString() : null;
   try {
-    return base.resolveUri(uri).toString();
+    final resolved = base.resolveUri(uri);
+    return isAllowedPodcastUri(resolved) ? resolved.toString() : null;
   } on FormatException {
     return null;
   }
@@ -731,7 +757,7 @@ List<Uri> discoverFeedLinks(String page, Uri pageUrl) {
     final type = (link.attributes['type'] ?? '').toLowerCase().trim();
     final href = _resolve(pageUrl, link.attributes['href']);
     final uri = href == null ? null : Uri.tryParse(href);
-    if (uri == null || !uri.hasScheme) continue;
+    if (uri == null || !isAllowedPodcastUri(uri)) continue;
     if (type == 'application/rss+xml' || type == 'application/x-rss+xml') {
       rss.add(uri);
     } else if (type == 'application/atom+xml') {

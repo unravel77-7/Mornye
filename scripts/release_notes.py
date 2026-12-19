@@ -64,11 +64,21 @@ def telegram(notes: Optional[str], commits: str) -> str:
     """Telegram HTML, cut at a line so no tag is left open."""
     lines = []
     for line in (notes or commits).splitlines():
-        line = LINK.sub(r"\1", CREDIT.sub("", line.strip()))
+        code_spans = []
+
+        def stash_code(match):
+            code_spans.append(f"<code>{html.escape(match.group(1), quote=False)}</code>")
+            return f"\x00CODE{len(code_spans) - 1}\x00"
+
+        line = CODE.sub(stash_code, line.strip())
+        line = LINK.sub(r"\1", CREDIT.sub("", line))
         if not line:
             continue
-        line = BOLD.sub(r"<b>\1</b>", html.escape(line, quote=False))
-        line = CODE.sub(r"<code>\1</code>", ITALIC.sub(r"<i>\1</i>", line))
+        line = html.escape(line, quote=False)
+        line = BOLD.sub(r"<b>\1</b>", line)
+        line = ITALIC.sub(r"<i>\1</i>", line)
+        for index, rendered in enumerate(code_spans):
+            line = line.replace(f"\x00CODE{index}\x00", rendered)
         heading = re.match(r"^#{2,3} (.*)$", line)
         if heading:
             lines += ["", f"<b>{heading.group(1)}</b>"]

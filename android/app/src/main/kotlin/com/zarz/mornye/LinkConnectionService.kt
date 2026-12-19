@@ -50,9 +50,9 @@ class LinkConnectionService : Service() {
         }
     }
 
-    private var inForeground = false
-    private var stopRequested = false
-    private var shownName: String? = null
+    @Volatile private var inForeground = false
+    @Volatile private var stopRequested = false
+    @Volatile private var shownName: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 

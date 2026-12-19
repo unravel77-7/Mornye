@@ -7,11 +7,59 @@ use std::{
     io::{Seek, SeekFrom},
 };
 
+const MAX_METADATA_BYTES: u64 = 8 << 20;
+
+struct MetaBudget(std::sync::Arc<(std::sync::atomic::AtomicBool, std::sync::atomic::AtomicU64)>);
+
+impl MetaBudget {
+    fn new() -> Self {
+        Self(std::sync::Arc::new((
+            std::sync::atomic::AtomicBool::new(false),
+            std::sync::atomic::AtomicU64::new(0),
+        )))
+    }
+    fn set_in_history(&self, value: bool) {
+        self.0.0.store(value, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn reader<R: std::io::Read>(&self, inner: R) -> BudgetReader<R> {
+        BudgetReader {
+            inner,
+            state: std::sync::Arc::clone(&self.0),
+        }
+    }
+}
+
+struct BudgetReader<R> {
+    inner: R,
+    state: std::sync::Arc<(std::sync::atomic::AtomicBool, std::sync::atomic::AtomicU64)>,
+}
+
+impl<R: std::io::Read> std::io::Read for BudgetReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.inner.read(buf)?;
+        if !self.state.0.load(std::sync::atomic::Ordering::Relaxed) {
+            let used = self
+                .state
+                .1
+                .fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed)
+                .saturating_add(count as u64);
+            if used > MAX_METADATA_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Legacy backup metadata exceeds size limit",
+                ));
+            }
+        }
+        Ok(count)
+    }
+}
+
 struct History<'a> {
     writer: &'a mut BufWriter<File>,
     count: u64,
     bytes: u64,
     check: Check<'a>,
+    budget: MetaBudget,
 }
 impl History<'_> {
     fn reset(&mut self) -> Result<(), String> {
@@ -77,7 +125,10 @@ impl<'de> Visitor<'de> for DataVisitor<'_, '_> {
             (self.0.check)().map_err(de::Error::custom)?;
             let value = if key == "history" {
                 self.0.reset().map_err(de::Error::custom)?;
-                if map.next_value_seed(HistorySeed(self.0))? {
+                self.0.budget.set_in_history(true);
+                let res = map.next_value_seed(HistorySeed(self.0));
+                self.0.budget.set_in_history(false);
+                if res? {
                     Value::Array(Vec::new())
                 } else {
                     Value::Null
@@ -179,14 +230,17 @@ pub(super) fn split(request: &Value, check: Check<'_>) -> Result<Value, String> 
     let mut metadata_created = false;
     let result = (|| {
         let mut writer = BufWriter::new(file);
+        let budget = MetaBudget::new();
         let mut context = History {
             writer: &mut writer,
             count: 0,
             bytes: 0,
             check,
+            budget: MetaBudget(std::sync::Arc::clone(&budget.0)),
         };
         let input = File::open(input).map_err(|e| err("open legacy backup", e))?;
-        let mut deserializer = serde_json::Deserializer::from_reader(BufReader::new(input));
+        let mut deserializer =
+            serde_json::Deserializer::from_reader(BufReader::new(budget.reader(input)));
         let root = RootSeed(&mut context)
             .deserialize(&mut deserializer)
             .map_err(|e| err("decode legacy backup", e))?;

@@ -170,7 +170,7 @@ class CastPlaybackDeck implements PlaybackDeck {
     final url = await _register(source, mime);
     String? artwork;
     final art = item?.artUri;
-    if (art != null && const {'http', 'https', 'file'}.contains(art.scheme)) {
+    if (art != null && _isAllowedArtworkUri(art)) {
       artwork = await _register(
         art.scheme == 'file' ? art.toFilePath() : art.toString(),
         'image/jpeg',
@@ -201,6 +201,37 @@ class CastPlaybackDeck implements PlaybackDeck {
     _position = Duration.zero;
     _ready = true;
     _setState(PlaybackDeckState.paused);
+  }
+
+  static bool _isAllowedArtworkUri(Uri uri) {
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme == 'http' || scheme == 'https') {
+      return uri.host.isNotEmpty;
+    }
+    if (scheme != 'file') return false;
+    final rawPath = uri.toFilePath();
+    final parts = rawPath.split(RegExp(r'[/\\]'));
+    if (parts.any((part) => part == '..')) return false;
+    final lower = rawPath.toLowerCase();
+    const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'];
+    if (!imageExtensions.any(lower.endsWith)) return false;
+    const allowedDirs = {
+      'cover',
+      'covers',
+      'artwork',
+      'art',
+      'images',
+      'image',
+      'cache',
+      'temp',
+      'tmp',
+      'network_metadata',
+      'audiobooks',
+      'podcasts',
+    };
+    return parts
+        .take(parts.length - 1)
+        .any((part) => allowedDirs.contains(part.toLowerCase()));
   }
 
   /// The first three parts of an IPv4 address, for the log only.

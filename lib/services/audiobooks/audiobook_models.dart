@@ -121,9 +121,13 @@ class AudiobookFolder {
   }
 
   static String _lastSegment(String location) {
-    final decoded = Uri.decodeComponent(
-      location.replaceAll(RegExp(r'[/\\]+$'), ''),
-    );
+    final trimmed = location.replaceAll(RegExp(r'[/\\]+$'), '');
+    String decoded;
+    try {
+      decoded = Uri.decodeComponent(trimmed);
+    } on ArgumentError {
+      decoded = trimmed;
+    }
     final name = decoded
         .split(RegExp(r'[/\\:]'))
         .lastWhere((part) => part.isNotEmpty, orElse: () => decoded);

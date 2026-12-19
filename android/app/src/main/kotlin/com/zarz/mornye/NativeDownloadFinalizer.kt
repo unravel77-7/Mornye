@@ -360,16 +360,19 @@ object NativeDownloadFinalizer {
             var maxPeak = 0.0
             for (entry in group) {
                 val integrated = entry.optDouble("integrated_lufs", Double.NaN)
-                if (integrated.isNaN()) continue
-                val duration = entry.optDouble("duration_secs", 1.0).let { if (it > 0) it else 1.0 }
+                if (!integrated.isFinite()) continue
+                val duration = entry.optDouble("duration_secs", 1.0).let { if (it.isFinite() && it > 0) it else 1.0 }
                 val peak = entry.optDouble("true_peak_linear", 1.0)
-                sumWeightedPower += 10.0.pow(integrated / 10.0) * duration
+                val weightedPower = 10.0.pow(integrated / 10.0) * duration
+                if (!weightedPower.isFinite() || weightedPower <= 0.0) continue
+                sumWeightedPower += weightedPower
                 sumDuration += duration
-                if (peak > maxPeak) maxPeak = peak
+                if (peak.isFinite() && peak > maxPeak) maxPeak = peak
             }
-            if (sumDuration <= 0) continue
+            if (sumDuration <= 0.0 || sumWeightedPower <= 0.0) continue
             val albumLufs = 10.0 * kotlin.math.log10(sumWeightedPower / sumDuration)
             val albumGainDb = -18.0 - albumLufs
+            if (!albumLufs.isFinite() || !albumGainDb.isFinite()) continue
             val albumGain = "${if (albumGainDb >= 0) "+" else ""}${"%.2f".format(Locale.US, albumGainDb)} dB"
             val albumPeak = "%.6f".format(Locale.US, if (maxPeak > 0) maxPeak else 1.0)
             val fields = JSONObject()
@@ -440,9 +443,12 @@ object NativeDownloadFinalizer {
             if (!file.exists()) return false
 
             val canonicalPath = file.canonicalPath
-            val appDataPath = File(context.applicationInfo.dataDir).canonicalPath
-            val cachePath = context.cacheDir.canonicalPath
-            if (!canonicalPath.startsWith("$appDataPath/") && !canonicalPath.startsWith("$cachePath/")) {
+            val allowedRoots = listOf(
+                File(context.filesDir, "native-media-work"),
+                File(context.cacheDir, "native-media-work"),
+                context.cacheDir,
+            ).map { it.canonicalPath.trimEnd(File.separatorChar) + File.separator }
+            if (allowedRoots.none { canonicalPath.startsWith(it) }) {
                 return false
             }
             file.delete()
@@ -553,6 +559,4 @@ object NativeDownloadFinalizer {
         val trimmed = value?.trim().orEmpty()
         return if (trimmed.equals("null", ignoreCase = true)) "" else trimmed
     }
-
-    internal fun q(value: String): String = "\"${value.replace("\"", "\\\"")}\""
 }

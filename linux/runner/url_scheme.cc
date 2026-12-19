@@ -95,9 +95,17 @@ void register_url_scheme() {
   g_autoptr(GError) error = nullptr;
   if (handler == nullptr) {
     // GIO appends " %u" and writes a hidden entry plus the mimeapps default.
-    g_autofree gchar* commandline = g_shell_quote(self_path);
+    g_autofree gchar* quoted = g_shell_quote(self_path);
+    g_autoptr(GString) escaped = g_string_new(nullptr);
+    for (const gchar* p = quoted; *p != '\0'; ++p) {
+      if (*p == '%') {
+        g_string_append(escaped, "%%");
+      } else {
+        g_string_append_c(escaped, *p);
+      }
+    }
     handler = g_app_info_create_from_commandline(
-        commandline, kHandlerName, G_APP_INFO_CREATE_SUPPORTS_URIS, &error);
+        escaped->str, kHandlerName, G_APP_INFO_CREATE_SUPPORTS_URIS, &error);
   }
   // mimeapps.list still names every removed entry.
   if (removed > 0) g_app_info_reset_type_associations(kSchemeType);

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:mornye/services/ffmpeg_models.dart';
 import 'package:mornye/services/ffmpeg_support.dart';
 import 'package:mornye/utils/logger.dart';
@@ -143,9 +144,8 @@ abstract final class FFmpegReplayGain {
     bool returnTempPath = false,
     void Function(String tempPath)? onTempReady,
   }) async {
-    final ext = filePath.contains('.')
-        ? '.${filePath.split('.').last}'
-        : '.tmp';
+    final rawExt = p.extension(filePath);
+    final ext = rawExt.isNotEmpty ? rawExt : '.tmp';
     if (ext.toLowerCase() == '.opus' || ext.toLowerCase() == '.ogg') {
       _log.e('Ogg/Opus ReplayGain requires the native tag writer');
       return false;

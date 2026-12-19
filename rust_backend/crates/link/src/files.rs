@@ -18,6 +18,8 @@ const RECEIVED_DIR: &str = "received";
 pub(crate) const MAX_UPLOAD: u64 = 2 << 30;
 /// Total size of the completed files kept; the oldest go first.
 const MAX_RECEIVED: u64 = 4 << 30;
+/// Bytes currently written by in-flight uploads across all concurrent requests.
+static IN_FLIGHT_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Part files left behind by an interrupted upload are removed after this.
 const STALE_PART: Duration = Duration::from_secs(60 * 60);
 /// Extensions a received file may carry.
@@ -93,7 +95,12 @@ where
         .open(&path)
         .await
         .map_err(ReceiveError::Storage)?;
-    let part = PartFile { path, kept: false };
+    let part = PartFile {
+        path,
+        kept: false,
+        reserved: 0,
+    };
+    let mut part = part;
     let copied = async {
         let mut written = 0u64;
         while let Some(frame) = body.frame().await {
@@ -101,8 +108,16 @@ where
             let Ok(data) = frame.into_data() else {
                 continue;
             };
-            written += data.len() as u64;
+            let chunk = data.len() as u64;
+            written = written.saturating_add(chunk);
             if written > limit {
+                return Err(ReceiveError::TooLarge);
+            }
+            let total = IN_FLIGHT_BYTES
+                .fetch_add(chunk, std::sync::atomic::Ordering::Relaxed)
+                .saturating_add(chunk);
+            part.reserved = part.reserved.saturating_add(chunk);
+            if total > MAX_RECEIVED {
                 return Err(ReceiveError::TooLarge);
             }
             file.write_all(&data).await.map_err(ReceiveError::Storage)?;
@@ -116,6 +131,16 @@ where
     drop(file);
     let written = copied?;
     flushed.map_err(ReceiveError::Storage)?;
+    let dir_for_prune = dir.to_owned();
+    let _ = tokio::task::spawn_blocking(move || {
+        prune(
+            &dir_for_prune,
+            MAX_RECEIVED.saturating_sub(written),
+            STALE_PART,
+            "",
+        );
+    })
+    .await;
     rename_into_place(&part.path, &dir.join(name))
         .await
         .map_err(ReceiveError::Storage)?;
@@ -191,6 +216,7 @@ pub(crate) fn prune(dir: &Path, max_bytes: u64, stale_after: Duration, keep: &st
 struct PartFile {
     path: PathBuf,
     kept: bool,
+    reserved: u64,
 }
 
 impl PartFile {
@@ -202,6 +228,10 @@ impl PartFile {
 
 impl Drop for PartFile {
     fn drop(&mut self) {
+        if self.reserved > 0 {
+            IN_FLIGHT_BYTES.fetch_sub(self.reserved, std::sync::atomic::Ordering::Relaxed);
+            self.reserved = 0;
+        }
         if !self.kept {
             let _ = fs::remove_file(&self.path);
         }

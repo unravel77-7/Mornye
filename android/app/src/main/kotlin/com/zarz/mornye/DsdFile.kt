@@ -126,16 +126,19 @@ internal class DsdFile private constructor(private val file: RandomAccessFile) :
 
     override fun seek(positionUs: Long, encoding: String): Long {
         val group = if (encoding == "dop") 2 else 4
-        cursor = (positionUs.coerceIn(0, durationUs) * rate / 8_000_000 / group * group)
-            .coerceAtMost(bytesPerChannel)
-        return cursor * 8_000_000 / rate
+        val clampedUs = positionUs.coerceIn(0, durationUs)
+        val seconds = clampedUs / 1_000_000
+        val micros = clampedUs % 1_000_000
+        val bits = seconds * rate + (micros * rate) / 1_000_000
+        cursor = (bits / 8 / group * group).coerceAtMost(bytesPerChannel)
+        return (cursor / rate) * 8_000_000 + ((cursor % rate) * 8_000_000) / rate
     }
 
     override fun readFrames(encoding: String, subslot: Int, maxFrames: Int): ByteArray? {
         require(maxFrames in 1..4096)
         if (cursor >= bytesPerChannel) return null
         require(encoding in listOf("dop", "dsd_be", "dsd_le"))
-        require(subslot in 3..4)
+        require(if (encoding == "dop") subslot in 3..4 else subslot == 4)
         val group = if (encoding == "dop") 2 else 4
         val frames = minOf(maxFrames.toLong(), (bytesPerChannel - cursor + group - 1) / group).toInt()
         val output = ByteArray(frames * channels * subslot)

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -220,6 +222,7 @@ class BackupService {
   static const int _maxProfilePhotoBytes = 2 << 20;
   static const String _profilePhotoEntry = 'profile/avatar.png';
   static const int _maxLearningBytes = 256 << 20;
+  static const int _maxLegacyBytes = 256 << 20;
 
   /// The entry with listening statistics and what recommendations learned.
   static const String learningEntry = 'learning.ndjson';
@@ -247,12 +250,8 @@ class BackupService {
     }
     final output = await _newBackupFile(outputDirectory);
     final tempRoot = temporaryDirectory ?? await getTemporaryDirectory();
-    final staging = await Directory(
-      p.join(
-        tempRoot.path,
-        'mornye_backup_${DateTime.now().microsecondsSinceEpoch}',
-      ),
-    ).create(recursive: true);
+    await tempRoot.create(recursive: true);
+    final staging = await tempRoot.createTemp('mornye_backup_');
     final historyFile = File(p.join(staging.path, 'history.ndjson'));
     final metadataFile = File(p.join(staging.path, 'metadata.json'));
     final learningFile = File(p.join(staging.path, learningEntry));
@@ -366,7 +365,6 @@ class BackupService {
       } else {
         await _encodeArchiveInBackground(partFile.path, archiveFiles);
       }
-      if (await output.exists()) await output.delete();
       await partFile.rename(output.path);
       _log.i('Streaming backup written to ${output.path}');
       return output;
@@ -408,7 +406,9 @@ class BackupService {
     String two(int value) => value.toString().padLeft(2, '0');
     final stamp =
         '${now.year}${two(now.month)}${two(now.day)}_'
-        '${two(now.hour)}${two(now.minute)}${two(now.second)}';
+        '${two(now.hour)}${two(now.minute)}${two(now.second)}_'
+        '${now.millisecond.toString().padLeft(3, '0')}_'
+        '${Random.secure().nextInt(1 << 24).toRadixString(16).padLeft(6, '0')}';
     return File(p.join(backupsDir.path, 'mornye_backup_$stamp.$fileExtension'));
   }
 
@@ -456,8 +456,19 @@ class BackupService {
       return;
     }
     // Desktop and legacy in-memory callers retain the established codec.
+    // Stage and validate all rows before clearing existing history.
     if (mode == HistoryRestoreMode.replace) {
+      final staged = <Map<String, dynamic>>[];
+      await for (final item in bundle.streamHistory()) {
+        HistoryRowMapper.jsonToDbRow(item);
+        staged.add(item);
+      }
       await HistoryDatabase.instance.clearAll();
+      for (var offset = 0; offset < staged.length; offset += _historyPageSize) {
+        final end = min(offset + _historyPageSize, staged.length);
+        await HistoryDatabase.instance.upsertBatch(staged.sublist(offset, end));
+      }
+      return;
     }
     var batch = <Map<String, dynamic>>[];
     await for (final item in bundle.streamHistory()) {
@@ -789,9 +800,14 @@ class BackupService {
   ) async {
     final file = File(path);
     final isZip = await _hasZipHeader(file);
-    return isZip
-        ? _parseArchive(file, temporaryDirectory: Directory(temporaryPath))
-        : parse(await file.readAsString());
+    if (isZip) {
+      return _parseArchive(file, temporaryDirectory: Directory(temporaryPath));
+    }
+    if (await file.length() > _maxLegacyBytes) {
+      _log.w('Legacy backup file exceeds maximum allowed size');
+      return null;
+    }
+    return parse(await file.readAsString());
   }
 
   static Future<BackupBundle?> _parseArchive(
@@ -814,7 +830,13 @@ class BackupService {
               learningArchiveEntry.size > _maxLearningBytes)) {
         return null;
       }
-      final rootRaw = jsonDecode(utf8.decode(metadataEntry.content));
+      final metadataOutput = OutputMemoryStream();
+      final boundedMetadata = _BoundedOutputStream(
+        metadataOutput,
+        _maxMetadataBytes,
+      );
+      metadataEntry.writeContent(boundedMetadata);
+      final rootRaw = jsonDecode(utf8.decode(metadataOutput.getBytes()));
       if (rootRaw is! Map) return null;
       final root = Map<String, dynamic>.from(rootRaw);
       final version = root['format_version'];
@@ -829,21 +851,21 @@ class BackupService {
       if (dataRaw is! Map) return null;
       final data = Map<String, dynamic>.from(dataRaw);
 
-      extractionDir = await Directory(
-        p.join(
-          temporaryDirectory.path,
-          'mornye_restore_${DateTime.now().microsecondsSinceEpoch}',
-        ),
-      ).create(recursive: true);
+      await temporaryDirectory.create(recursive: true);
+      extractionDir = await temporaryDirectory.createTemp('mornye_restore_');
       String? historyPath;
       if (historyEntry != null) {
         historyPath = p.join(extractionDir.path, 'history.ndjson');
-        writeArchiveEntry(historyEntry, OutputFileStream(historyPath));
+        _writeBoundedArchiveEntry(historyEntry, historyPath, _maxHistoryBytes);
       }
       String? learningPath;
       if (learningArchiveEntry != null) {
         learningPath = p.join(extractionDir.path, learningEntry);
-        writeArchiveEntry(learningArchiveEntry, OutputFileStream(learningPath));
+        _writeBoundedArchiveEntry(
+          learningArchiveEntry,
+          learningPath,
+          _maxLearningBytes,
+        );
       }
 
       final restoredCovers = <String, dynamic>{};
@@ -863,14 +885,18 @@ class BackupService {
           if (archiveEntry == null || archiveEntry.size > _maxCoverBytes) {
             continue;
           }
-          if (extractedCoverBytes + archiveEntry.size > _maxAllCoversBytes) {
-            break;
-          }
+          final remainingCoversBudget = _maxAllCoversBytes - extractedCoverBytes;
+          if (remainingCoversBudget <= 0) break;
           var ext = cover['ext']?.toString() ?? '.jpg';
           if (!RegExp(r'^\.[a-z0-9]{1,8}$').hasMatch(ext)) ext = '.jpg';
           final coverPath = p.join(extractionDir.path, 'cover_${index++}$ext');
-          writeArchiveEntry(archiveEntry, OutputFileStream(coverPath));
-          extractedCoverBytes += archiveEntry.size;
+          final coverLimit = min(_maxCoverBytes, remainingCoversBudget);
+          final written = _writeBoundedArchiveEntry(
+            archiveEntry,
+            coverPath,
+            coverLimit,
+          );
+          extractedCoverBytes += written;
           restoredCovers[manifestEntry.key.toString()] = {
             'ext': ext,
             'path': coverPath,
@@ -896,7 +922,11 @@ class BackupService {
             throw const FormatException('Missing or oversized profile photo');
           }
           photoPath = p.join(extractionDir.path, 'profile.png');
-          writeArchiveEntry(photoEntry, OutputFileStream(photoPath));
+          _writeBoundedArchiveEntry(
+            photoEntry,
+            photoPath,
+            _maxProfilePhotoBytes,
+          );
         }
         profile = UserProfile(
           name: rawProfile['name'] as String,
@@ -933,6 +963,21 @@ class BackupService {
       return null;
     } finally {
       if (input != null) await input.close();
+    }
+  }
+
+  static int _writeBoundedArchiveEntry(
+    ArchiveFile entry,
+    String outputPath,
+    int maxBytes,
+  ) {
+    final fileOutput = OutputFileStream(outputPath);
+    final bounded = _BoundedOutputStream(fileOutput, maxBytes);
+    try {
+      entry.writeContent(bounded);
+      return bounded.written;
+    } finally {
+      fileOutput.closeSync();
     }
   }
 
@@ -997,4 +1042,76 @@ class BackupService {
 
   static Map<String, dynamic> _mapOrEmpty(dynamic value) =>
       value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
+}
+
+class _BoundedOutputStream extends OutputStream {
+  _BoundedOutputStream(this._inner, this._maxBytes)
+    : super(byteOrder: _inner.byteOrder);
+
+  final OutputStream _inner;
+  final int _maxBytes;
+  int written = 0;
+
+  void _check(int count) {
+    if (count < 0 || written + count > _maxBytes) {
+      throw FormatException('Backup entry exceeded maximum size ($_maxBytes)');
+    }
+    written += count;
+  }
+
+  @override
+  int get length => _inner.length;
+
+  @override
+  bool get isOpen => _inner.isOpen;
+
+  @override
+  void clear() => _inner.clear();
+
+  @override
+  void flush() => _inner.flush();
+
+  @override
+  Future<void> close() => _inner.close();
+
+  @override
+  void closeSync() => _inner.closeSync();
+
+  @override
+  void writeByte(int value) {
+    _check(1);
+    _inner.writeByte(value);
+  }
+
+  @override
+  void writeBytes(List<int> bytes, {int? length}) {
+    final count = length ?? bytes.length;
+    _check(count);
+    _inner.writeBytes(bytes, length: length);
+  }
+
+  @override
+  void writeRange(Uint8List bytes, int start, int end) {
+    _check(end - start);
+    _inner.writeRange(bytes, start, end);
+  }
+
+  @override
+  Uint8List subset(int start, [int? end]) => _inner.subset(start, end);
+
+  @override
+  void writeStream(InputStream stream) {
+    final startPos = stream.position;
+    try {
+      while (!stream.isEOS) {
+        final chunk = stream.readBytes(64 * 1024);
+        final bytes = chunk.toUint8List();
+        if (bytes.isEmpty) break;
+        _check(bytes.length);
+        _inner.writeRange(bytes, 0, bytes.length);
+      }
+    } finally {
+      stream.setPosition(startPos);
+    }
+  }
 }

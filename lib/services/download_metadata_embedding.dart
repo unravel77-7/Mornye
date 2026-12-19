@@ -502,9 +502,11 @@ class DownloadMetadataEmbedding {
   static Future<String?> downloadCoverFile(String url, int maxDimension) async {
     try {
       final tempDir = await getTemporaryDirectory();
-      final uniqueId =
-          '${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(10000)}';
-      final path = '${tempDir.path}/cover_embed_$uniqueId.jpg';
+      final secureRandom = Random.secure();
+      final token =
+          '${secureRandom.nextInt(1 << 32).toRadixString(16).padLeft(8, '0')}'
+          '${secureRandom.nextInt(1 << 32).toRadixString(16).padLeft(8, '0')}';
+      final path = '${tempDir.path}/cover_embed_$token.jpg';
       final result = await PlatformBridge.downloadCoverToFile(
         url,
         // The backend may only write inside the folders it owns, so it

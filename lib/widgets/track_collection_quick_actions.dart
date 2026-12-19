@@ -567,11 +567,14 @@ class _TrackOptionsSheet extends ConsumerWidget {
                           context,
                           rootNavigator: true,
                         ).context;
-                        Navigator.pop(context);
                         onAction?.call(SuggestionAction.previewed);
-                        unawaited(
-                          playTrackNowViaTempCache(rootContext, ref, track),
+                        final playFuture = playTrackNowViaTempCache(
+                          rootContext,
+                          ref,
+                          track,
                         );
+                        Navigator.pop(context);
+                        unawaited(playFuture);
                       },
                     ),
                   if (qualityVariantAction ==

@@ -20,7 +20,8 @@ internal fun NativeDownloadFinalizer.finalizeDecryption(
         .ifBlank { input.result.optString("decryption_key", "").trim() }
     if (key.isEmpty()) return
 
-    val inputFormat = descriptor?.optString("input_format", "")?.trim().orEmpty().ifBlank { "mov" }
+    val rawInputFormat = descriptor?.optString("input_format", "")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    val inputFormat = if (Regex("^[a-z0-9_]+$").matches(rawInputFormat)) rawInputFormat else "mov"
     val requestedOutputExt = descriptor?.optString("output_extension", "")?.trim().orEmpty()
     val preferredExt = resolvePreferredDecryptionExtension(state.filePath, requestedOutputExt)
     val localInput = materializeForFFmpeg(context, input, state)
@@ -48,19 +49,31 @@ internal fun NativeDownloadFinalizer.finalizeDecryption(
             for ((candidateOutput, mapAudioOnly, forceMov) in attempts) {
                 val stagedOutput = stagedConversionPath(candidateOutput)
                 try {
-                    val audioMap = if (mapAudioOnly) "-map 0:a " else ""
-                    // Force the flac muxer when the target extension is
-                    // .flac. Without this override FFmpeg keeps the ISO-BMFF
-                    // stream layout, producing FLAC-in-MP4 under a .flac
-                    // filename which downstream native FLAC tag writers
-                    // cannot read.
-                    val muxerOverride = when {
-                        forceMov -> "-f mov "
-                        candidateOutput.lowercase(Locale.ROOT).endsWith(".flac") -> "-f flac "
-                        else -> ""
+                    val args = mutableListOf(
+                        "-v", "error",
+                        "-decryption_key", candidate,
+                        "-f", inputFormat,
+                        "-i", localInput,
+                    )
+                    if (mapAudioOnly) {
+                        args.add("-map")
+                        args.add("0:a")
                     }
-                    val command = "-v error -decryption_key ${q(candidate)} -f $inputFormat -i ${q(localInput)} ${audioMap}-c copy ${muxerOverride}${q(stagedOutput)} -y"
-                    val result = runFFmpeg(command, shouldCancel)
+                    args.add("-c")
+                    args.add("copy")
+                    when {
+                        forceMov -> {
+                            args.add("-f")
+                            args.add("mov")
+                        }
+                        candidateOutput.lowercase(Locale.ROOT).endsWith(".flac") -> {
+                            args.add("-f")
+                            args.add("flac")
+                        }
+                    }
+                    args.add(stagedOutput)
+                    args.add("-y")
+                    val result = runFFmpegArguments(args.toTypedArray(), shouldCancel)
                     lastOutput = result.second
                     if (result.first && File(stagedOutput).exists() &&
                         promoteStagedConversion(stagedOutput, candidateOutput)
@@ -92,7 +105,9 @@ internal fun NativeDownloadFinalizer.finalizeDecryption(
         if (successPath == null && outputPath != localInput) {
             File(outputPath).delete()
         }
-        if (originalPath != successPath && originalPath.startsWith(context.cacheDir.absolutePath)) {
+        val cachePrefix = context.cacheDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+        val originalCanonical = try { File(originalPath).canonicalPath } catch (_: Exception) { "" }
+        if (originalPath != successPath && originalCanonical.startsWith(cachePrefix)) {
             File(originalPath).delete()
         }
     }

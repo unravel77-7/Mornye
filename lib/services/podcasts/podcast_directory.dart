@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:mornye/services/podcasts/podcast_feed_parser.dart';
 import 'package:mornye/services/podcasts/podcast_models.dart';
 import 'package:mornye/utils/ttl_cache.dart';
 
@@ -52,6 +53,10 @@ class PodcastDirectory {
 
   static final instance = PodcastDirectory();
 
+  static const _maxResponseBytes = 4 << 20;
+  static final _countryPattern = RegExp(r'^[a-zA-Z]{2}$');
+  static final _genreIdPattern = RegExp(r'^\d+$');
+
   final http.Client _client;
   final _searches = TtlCache<List<PodcastSearchResult>>(
     const Duration(minutes: 30),
@@ -70,6 +75,9 @@ class PodcastDirectory {
   }) async {
     final query = term.trim();
     if (query.isEmpty) return const [];
+    if (!_countryPattern.hasMatch(country)) {
+      throw const PodcastDirectoryException(PodcastDirectoryError.badAnswer);
+    }
     final key = '${country.toLowerCase()}|$limit|${query.toLowerCase()}';
     final cached = _searches.get(key);
     if (cached != null) return cached;
@@ -93,6 +101,10 @@ class PodcastDirectory {
     int limit = 50,
     String? genreId,
   }) async {
+    if (!_countryPattern.hasMatch(country) ||
+        (genreId != null && !_genreIdPattern.hasMatch(genreId))) {
+      throw const PodcastDirectoryException(PodcastDirectoryError.badAnswer);
+    }
     final code = country.toLowerCase();
     final count = limit.clamp(1, 200);
     final key = '$code|$count|${genreId ?? ''}';
@@ -163,7 +175,7 @@ class PodcastDirectory {
     final feedUrl = row['feedUrl'];
     if (feedUrl is! String || feedUrl.trim().isEmpty) return null;
     final uri = Uri.tryParse(feedUrl.trim());
-    if (uri == null || !uri.hasScheme) return null;
+    if (!isAllowedPodcastUri(uri)) return null;
     String? text(String key) {
       final value = row[key];
       return value is String && value.trim().isNotEmpty ? value.trim() : null;
@@ -172,7 +184,7 @@ class PodcastDirectory {
     return PodcastSearchResult(
       title: text('collectionName') ?? text('trackName') ?? '',
       author: text('artistName') ?? '',
-      feedUrl: uri.toString(),
+      feedUrl: uri!.toString(),
       imageUrl:
           text('artworkUrl600') ??
           text('artworkUrl100') ??
@@ -198,6 +210,9 @@ class PodcastDirectory {
         PodcastDirectoryError.httpStatus,
         status: response.statusCode,
       );
+    }
+    if (response.bodyBytes.length > _maxResponseBytes) {
+      throw const PodcastDirectoryException(PodcastDirectoryError.badAnswer);
     }
     try {
       return jsonDecode(utf8.decode(response.bodyBytes, allowMalformed: true));

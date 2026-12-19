@@ -265,12 +265,14 @@ pub(crate) fn run_ffmpeg(
     // Both pipes reach end of file when FFmpeg exits, which wakes the wait
     // below instead of leaving it asleep until the next poll.
     let (closed, pipe_closed) = mpsc::channel::<()>();
+    const MAX_OUTPUT_BYTES: u64 = 2 << 20;
     let drain = |stream: Option<Box<dyn Read + Send>>| {
         let closed = closed.clone();
         std::thread::spawn(move || {
             let mut text = Vec::new();
             if let Some(mut stream) = stream {
-                let _ = stream.read_to_end(&mut text);
+                let _ = stream.by_ref().take(MAX_OUTPUT_BYTES).read_to_end(&mut text);
+                let _ = std::io::copy(&mut stream, &mut std::io::sink());
             }
             let _ = closed.send(());
             String::from_utf8_lossy(&text).into_owned()

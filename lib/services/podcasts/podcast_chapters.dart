@@ -22,8 +22,11 @@ List<MediaChapter> parsePodcastChaptersJson(String text, {Uri? source}) {
     if (value is! String || value.trim().isEmpty) return null;
     final uri = Uri.tryParse(value.trim());
     if (uri == null) return null;
-    if (uri.hasScheme || source == null) return uri.toString();
-    return source.resolveUri(uri).toString();
+    if (uri.hasScheme || source == null) {
+      return isAllowedPodcastUri(uri) ? uri.toString() : null;
+    }
+    final resolved = source.resolveUri(uri);
+    return isAllowedPodcastUri(resolved) ? resolved.toString() : null;
   }
 
   final chapters = <MediaChapter>[];
@@ -52,7 +55,7 @@ Duration? _seconds(Object? value) {
     final String text => double.tryParse(text.trim()),
     _ => null,
   };
-  if (seconds == null || seconds.isNaN || seconds < 0) {
+  if (seconds == null || !seconds.isFinite || seconds < 0) {
     return value is String ? parseFeedDuration(value, allowZero: true) : null;
   }
   return Duration(milliseconds: (seconds * 1000).round());
@@ -78,10 +81,10 @@ Future<List<MediaChapter>> loadPodcastChapters(
   final url = episode.chaptersUrl;
   if (url != null) {
     final uri = Uri.tryParse(url);
-    if (uri != null && uri.hasScheme) {
+    if (isAllowedPodcastUri(uri)) {
       try {
         final response = await fetch(
-          uri,
+          uri!,
           headers: const {'Accept': 'application/json+chapters, */*'},
         );
         if (response.status == 200) {

@@ -318,10 +318,18 @@ class _CrossExtensionShareTile extends StatelessWidget {
   void _open(BuildContext context, String url) {
     if (share) {
       final origin = shareOriginOf(context);
-      Navigator.pop(context);
-      SharePlus.instance.share(
-        ShareParams(text: url, sharePositionOrigin: origin),
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      final copiedMessage = context.l10n.shareSheetLinkCopied(
+        result.displayName,
       );
+      Navigator.pop(context);
+      SharePlus.instance
+          .share(ShareParams(text: url, sharePositionOrigin: origin))
+          .catchError((Object _) async {
+            await Clipboard.setData(ClipboardData(text: url));
+            messenger?.showSnackBar(SnackBar(content: Text(copiedMessage)));
+            return const ShareResult('', ShareResultStatus.dismissed);
+          });
       return;
     }
     Navigator.pop(context);

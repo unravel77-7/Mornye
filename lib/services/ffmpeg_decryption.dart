@@ -12,11 +12,23 @@ final _log = AppLogger('FFmpeg');
 
 /// Extension descriptor interpretation and MOV-key container fallbacks.
 abstract final class FFmpegDecryption {
+  static final RegExp _inputFormatPattern = RegExp(r'^[a-z0-9_]+$');
+  static final RegExp _outputExtensionPattern = RegExp(
+    r'^\.[a-z0-9]+$',
+    caseSensitive: false,
+  );
+
+  static String _quoteArgForLegacyExecute(String value) {
+    final escaped = value.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
+    return '"$escaped"';
+  }
+
   static Future<String?> decrypt({
     required String inputPath,
     required DownloadDecryptionDescriptor descriptor,
     bool deleteOriginal = true,
     Future<FFmpegResult> Function(String)? execute,
+    Future<FFmpegResult> Function(List<String>)? executeArguments,
     Future<void> Function(String)? prepareOutput,
   }) async {
     if (descriptor.normalizedStrategy != 'ffmpeg.mov_key') {
@@ -33,7 +45,8 @@ abstract final class FFmpegDecryption {
       inputFormat: descriptor.inputFormat,
       outputExtension: descriptor.outputExtension,
       deleteOriginal: deleteOriginal,
-      execute: execute ?? FFmpegExecution.command,
+      execute: execute,
+      executeArguments: executeArguments,
       prepareOutput: prepareOutput,
     );
   }
@@ -65,10 +78,17 @@ abstract final class FFmpegDecryption {
     return candidates;
   }
 
-  static String _preferredExtension(String inputPath, String? requested) {
+  static String? _preferredExtension(String inputPath, String? requested) {
     final extension = (requested ?? '').trim();
     if (extension.isNotEmpty) {
-      return extension.startsWith('.') ? extension : '.$extension';
+      if (extension.contains('/') ||
+          extension.contains(r'\') ||
+          extension.contains('..')) {
+        return null;
+      }
+      final normalized = extension.startsWith('.') ? extension : '.$extension';
+      if (!_outputExtensionPattern.hasMatch(normalized)) return null;
+      return normalized.toLowerCase();
     }
     for (final ext in ['.mp3', '.opus', '.mp4']) {
       if (inputPath.toLowerCase().endsWith(ext)) return ext;
@@ -131,33 +151,59 @@ abstract final class FFmpegDecryption {
     String? inputFormat,
     String? outputExtension,
     required bool deleteOriginal,
-    required Future<FFmpegResult> Function(String) execute,
+    Future<FFmpegResult> Function(String)? execute,
+    Future<FFmpegResult> Function(List<String>)? executeArguments,
     Future<void> Function(String)? prepareOutput,
   }) async {
     final preferredExt = _preferredExtension(inputPath, outputExtension);
-    final demuxer = (inputFormat ?? '').trim().isNotEmpty
-        ? inputFormat!.trim()
-        : 'mov';
-    String command(
+    if (preferredExt == null) {
+      _log.e('Rejected invalid decryption output extension: $outputExtension');
+      return null;
+    }
+    final rawFormat = (inputFormat ?? '').trim();
+    if (rawFormat.isNotEmpty && !_inputFormatPattern.hasMatch(rawFormat)) {
+      _log.e('Rejected invalid decryption input format: $rawFormat');
+      return null;
+    }
+    final demuxer = rawFormat.isNotEmpty ? rawFormat : 'mov';
+    List<String> buildArguments(
       String outputPath, {
       required bool mapAudioOnly,
       required String key,
       bool forceMov = false,
     }) {
-      final map = mapAudioOnly ? '-map 0:a ' : '';
+      final lowerOutput = outputPath.toLowerCase();
       // Encrypted MOV may have a FLAC suffix; override input detection. Native
       // FLAC output also needs an explicit muxer. MOV permits codecs such as
       // AC-4 that the MP4 muxer rejects while keeping the .mp4 filename.
       final muxer = forceMov
-          ? '-f mov '
-          : outputPath.toLowerCase().endsWith('.flac')
-          ? '-f flac '
-          : outputPath.toLowerCase().endsWith('.m4a')
+          ? 'mov'
+          : lowerOutput.endsWith('.flac')
+          ? 'flac'
+          : lowerOutput.endsWith('.m4a')
           // FFmpeg infers the iPod muxer from .m4a. Its codec list rejects
           // E-AC-3, which the standard ISO MP4 muxer can copy unchanged.
-          ? '-f mp4 '
-          : '';
-      return '-v error -xerror -abort_on empty_output -decryption_key "$key" -f $demuxer -i "$inputPath" $map-c copy $muxer"$outputPath" -y';
+          ? 'mp4'
+          : null;
+      return [
+        '-v',
+        'error',
+        '-xerror',
+        '-abort_on',
+        'empty_output',
+        '-decryption_key',
+        key,
+        '-f',
+        demuxer,
+        '-i',
+        inputPath,
+        if (mapAudioOnly) ...['-map', '0:a'],
+        '-c',
+        'copy',
+        if (muxer != null) ...['-f', muxer],
+        outputPath,
+        '-y',
+      ];
     }
 
     final candidates = _keyCandidates(decryptionKey);
@@ -180,14 +226,17 @@ abstract final class FFmpegDecryption {
         deleteOriginal: deleteOriginal,
       );
       plan = output;
-      final result = await execute(
-        command(
-          output.workingPath,
-          mapAudioOnly: extension == '.flac',
-          key: key,
-          forceMov: forceMov,
-        ),
+      final args = buildArguments(
+        output.workingPath,
+        mapAudioOnly: extension == '.flac',
+        key: key,
+        forceMov: forceMov,
       );
+      final result = executeArguments != null
+          ? await executeArguments(args)
+          : execute != null
+          ? await execute(args.map(_quoteArgForLegacyExecute).join(' '))
+          : await FFmpegExecution.arguments(args);
       lastResult = result;
       final file = File(output.workingPath);
       return result.success && await file.exists() && await file.length() > 0;

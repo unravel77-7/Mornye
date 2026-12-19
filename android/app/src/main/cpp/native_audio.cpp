@@ -42,6 +42,44 @@ void report(JNIEnv *env, const char *message) {
     env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), message);
 }
 
+// Convert Java jstring (UTF-16) to standard UTF-8 rather than JNI Modified UTF-8
+// so POSIX file APIs handle supplementary Unicode code points and embedded NUL safely.
+std::string jstringToUtf8(JNIEnv *env, jstring value) {
+    if (!value) return {};
+    const jsize len = env->GetStringLength(value);
+    const jchar *chars = env->GetStringChars(value, nullptr);
+    if (!chars) return {};
+    std::string out;
+    out.reserve(static_cast<size_t>(len));
+    for (jsize i = 0; i < len; ++i) {
+        uint32_t cp = chars[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len) {
+            const uint32_t low = chars[i + 1];
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+                ++i;
+            }
+        }
+        if (cp <= 0x7F) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FF) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp <= 0xFFFF) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    env->ReleaseStringChars(value, chars);
+    return out;
+}
+
 // Handles never expose raw pointers. A stale/double-close cannot dereference a
 // freed stream; each JNI invocation retains ownership for its entire duration.
 template <class T> class Handles {
@@ -75,6 +113,7 @@ public:
 };
 
 class ExclusiveOutput final : public oboe::AudioStreamDataCallback {
+    std::mutex controlMutex; // Guards non-RT control operations only; never locked in onAudioReady.
     std::shared_ptr<oboe::AudioStream> stream;
     // Single producer (Kotlin worker), single consumer (audio callback).
     PcmBuffer<uint8_t> ring;
@@ -86,9 +125,13 @@ class ExclusiveOutput final : public oboe::AudioStreamDataCallback {
     int64_t frameBase = 0;
 public:
     int bits = 0;
-    int deviceId() const { return stream->getDeviceId(); }
+    int deviceId() {
+        std::lock_guard<std::mutex> lock(controlMutex);
+        return stream ? stream->getDeviceId() : 0;
+    }
     ExclusiveOutput() = default;
     bool open(int rate, int channels, int precision, int device, std::string *errorOut) {
+        std::lock_guard<std::mutex> lock(controlMutex);
         if (rate < 8000 || rate > 768000 || channels < 1 || channels > 2) {
             return fail(errorOut, "Unsupported hi-res format");
         }
@@ -154,6 +197,9 @@ public:
     ~ExclusiveOutput() override { if (stream) stream->close(); }
 
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream *, void *audio, int32_t frames) override {
+        if (frames <= 0 || !audio || frameBytes <= 0 || ring.size() == 0) {
+            return oboe::DataCallbackResult::Continue;
+        }
         const auto r = read.load(std::memory_order_relaxed);
         const auto w = written.load(std::memory_order_acquire);
         const size_t requested = static_cast<size_t>(frames) * frameBytes;
@@ -165,7 +211,7 @@ public:
         std::memcpy(out + first, ring.data(), available - first);
         std::memset(out + available, 0, requested - available);
         read.store(r + available, std::memory_order_release);
-        musicFrames.fetch_add(available / frameBytes, std::memory_order_relaxed);
+        musicFrames.fetch_add(available / frameBytes, std::memory_order_release);
         if (available > 0) lastMusicEnd.store(frameBase + callbackFrames + available / frameBytes, std::memory_order_release);
         callbackFrames += frames;
         return oboe::DataCallbackResult::Continue;
@@ -178,6 +224,7 @@ public:
         return true;
     }
     bool write(const uint8_t *data, size_t size, int *writtenOut, std::string *errorOut) {
+        std::lock_guard<std::mutex> lock(controlMutex);
         if (!check(errorOut)) return false;
         if (size % frameBytes != 0) return fail(errorOut, "Unaligned PCM buffer");
         auto w = written.load(std::memory_order_relaxed);
@@ -203,6 +250,7 @@ public:
         return true;
     }
     bool start(std::string *errorOut) {
+        std::lock_guard<std::mutex> lock(controlMutex);
         if (!check(errorOut)) return false;
         if (stream->requestStart() != oboe::Result::OK) {
             return fail(errorOut, "AAudio start failed");
@@ -210,6 +258,7 @@ public:
         return true;
     }
     bool flush(std::string *errorOut) {
+        std::lock_guard<std::mutex> lock(controlMutex);
         if (!check(errorOut)) return false;
         // Wait for the callback to stop before resetting its ring/counters.
         const auto state = stream->getState();
@@ -228,9 +277,10 @@ public:
         return true;
     }
     bool frames(int64_t *framesOut, std::string *errorOut) {
+        std::lock_guard<std::mutex> lock(controlMutex);
         if (!check(errorOut)) return false;
         int64_t presented = 0, nanos = 0;
-        auto music = static_cast<int64_t>(musicFrames.load(std::memory_order_relaxed));
+        auto music = static_cast<int64_t>(musicFrames.load(std::memory_order_acquire));
         if (stream->getTimestamp(CLOCK_MONOTONIC, &presented, &nanos) == oboe::Result::OK) {
             const auto pending = std::max<int64_t>(0, lastMusicEnd.load(std::memory_order_acquire) - presented);
             if (framesOut) *framesOut = std::max<int64_t>(0, music - pending);
@@ -244,6 +294,7 @@ public:
 
 class DsdDecoder {
 public:
+    std::mutex mutex;
     WavpackContext *context = nullptr;
     int channels = 0;
     int rate = 0;
@@ -327,12 +378,11 @@ JNIEXPORT jlong JNICALL JNI_AUDIO(framesOboe)(JNIEnv *env, jobject, jlong handle
 }
 JNIEXPORT void JNICALL JNI_AUDIO(closeOboe)(JNIEnv *, jobject, jlong handle) { outputs.remove(handle); }
 JNIEXPORT jlong JNICALL JNI_AUDIO(openWavPack)(JNIEnv *env, jobject, jstring path) {
-    const char *text = env->GetStringUTFChars(path, nullptr);
-    if (!text) return 0;
+    const std::string utf8Path = jstringToUtf8(env, path);
+    if (utf8Path.empty()) return 0;
     auto decoder = std::make_shared<DsdDecoder>();
     std::string error;
-    const bool opened = decoder->open(text, &error);
-    env->ReleaseStringUTFChars(path, text);
+    const bool opened = decoder->open(utf8Path.c_str(), &error);
     if (!opened) { report(env, error); return 0; }
     if (!decoder->isDsd()) return 0; // PCM WavPack uses ordinary playback.
     if (decoder->channels < 1 || decoder->channels > 2 || decoder->samples <= 0 ||
@@ -347,6 +397,7 @@ JNIEXPORT jlongArray JNICALL JNI_AUDIO(infoWavPack)(JNIEnv *env, jobject, jlong 
     std::string error;
     auto d = decoders.get(handle, &error);
     if (!d) { report(env, error); return nullptr; }
+    std::lock_guard<std::mutex> lock(d->mutex);
     jlong data[]{d->rate, d->channels, d->samples};
     auto result = env->NewLongArray(3);
     if (result) env->SetLongArrayRegion(result, 0, 3, data);
@@ -360,6 +411,7 @@ JNIEXPORT jbyteArray JNICALL JNI_AUDIO(readWavPack)(JNIEnv *env, jobject, jlong 
     std::string error;
     auto d = decoders.get(handle, &error);
     if (!d) { report(env, error); return nullptr; }
+    std::lock_guard<std::mutex> lock(d->mutex);
     auto &data = d->unpackScratch;
     auto &bytes = d->byteScratch;
     const size_t requested = static_cast<size_t>(frames) * d->channels;
@@ -389,18 +441,18 @@ JNIEXPORT void JNICALL JNI_AUDIO(seekWavPack)(JNIEnv *env, jobject, jlong handle
     std::string error;
     auto d = decoders.get(handle, &error);
     if (!d) { report(env, error); return; }
+    std::lock_guard<std::mutex> lock(d->mutex);
     if (sample < 0 || sample >= d->samples || !WavpackSeekSample64(d->context, sample)) {
         report(env, "WavPack DSD seek failed");
     }
 }
 JNIEXPORT void JNICALL JNI_AUDIO(closeWavPack)(JNIEnv *, jobject, jlong handle) { decoders.remove(handle); }
 JNIEXPORT jlong JNICALL JNI_AUDIO(openFlac)(JNIEnv *env, jobject, jstring path) {
-    const char *text = env->GetStringUTFChars(path, nullptr);
-    if (!text) return 0;
+    const std::string utf8Path = jstringToUtf8(env, path);
+    if (utf8Path.empty()) return 0;
     auto source = std::make_shared<FlacPcmSource>();
     std::string error;
-    const bool opened = source->open(text, &error);
-    env->ReleaseStringUTFChars(path, text);
+    const bool opened = source->open(utf8Path.c_str(), &error);
     if (!opened) { report(env, error); return 0; }
     return flacSources.add(std::move(source));
 }

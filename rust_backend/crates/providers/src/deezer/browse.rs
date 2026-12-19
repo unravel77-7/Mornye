@@ -29,6 +29,7 @@ impl DeezerClient {
         if let Some(Value::Album(value)) = self.cached(Bucket::Album, id) {
             return Ok(value);
         }
+        let id = super::validate_id(id)?;
         let album: FullAlbum =
             self.get_json(&format!("https://api.deezer.com/2.0/album/{id}"), check)?;
         let image = album.image();
@@ -109,6 +110,7 @@ impl DeezerClient {
         if let Some(Value::Artist(value)) = self.cached(Bucket::Artist, id) {
             return Ok(value);
         }
+        let id = super::validate_id(id)?;
         let artist: FullArtist =
             self.get_json(&format!("https://api.deezer.com/2.0/artist/{id}"), check)?;
         let mut result = ArtistResponsePayload {
@@ -148,6 +150,9 @@ impl DeezerClient {
                     })
                     .collect();
                 for (index, count) in parallel(&missing, |(index, id)| {
+                    if super::validate_id(id).is_err() {
+                        return (*index, None);
+                    }
                     let count = self
                         .get_json::<AlbumTrackCount>(
                             &format!("https://api.deezer.com/2.0/album/{id}"),
@@ -178,6 +183,7 @@ impl DeezerClient {
         id: &str,
         check: &Check<'_>,
     ) -> Result<PlaylistResponsePayload, ResolverError> {
+        let id = super::validate_id(id)?;
         let playlist: FullPlaylist =
             self.get_json(&format!("https://api.deezer.com/2.0/playlist/{id}"), check)?;
         // Unlike album/search, Go does not fall back to the smallest image here.
@@ -253,7 +259,7 @@ impl DeezerClient {
                         break;
                     }
                     tracks.extend(data);
-                    if page.next.is_empty() {
+                    if page.next.is_empty() || !super::validate_next_url(&page.next) {
                         break;
                     }
                     next = page.next;
@@ -295,6 +301,9 @@ impl DeezerClient {
             cache.cleanup(Instant::now());
         }
         for (id, isrc) in parallel(&missing, |id| {
+            if super::validate_id(id).is_err() {
+                return (id.clone(), None);
+            }
             let value = self
                 .get_json::<Track>(&format!("https://api.deezer.com/2.0/track/{id}"), check)
                 .ok();

@@ -48,6 +48,8 @@ class AiPlaylistsPage extends StatefulWidget {
     this.onEnqueueTrack,
     this.onDismissTrack,
     this.onSavePlaylist,
+    this.onDeletePlaylist,
+    this.onClearPlaylists,
     this.onOpenSettings,
   });
 
@@ -72,6 +74,8 @@ class AiPlaylistsPage extends StatefulWidget {
   final ValueChanged<SmartShuffleCandidate>? onEnqueueTrack;
   final ValueChanged<SmartShuffleCandidate>? onDismissTrack;
   final ValueChanged<SmartPlaylist>? onSavePlaylist;
+  final ValueChanged<SmartPlaylist>? onDeletePlaylist;
+  final VoidCallback? onClearPlaylists;
   final VoidCallback? onOpenSettings;
 
   @override
@@ -201,6 +205,12 @@ class _AiPlaylistsPageState extends State<AiPlaylistsPage> {
           AppSliverHeader.page(
             title: 'For You - AI Playlists',
             actions: [
+              if (widget.onClearPlaylists != null && _playlists.isNotEmpty)
+                AppIconButton(
+                  tooltip: 'Clear saved playlists',
+                  icon: const AppIcon.adaptive(Icons.delete_sweep_outlined),
+                  onPressed: _busy ? null : widget.onClearPlaylists,
+                ),
               AppIconButton(
                 tooltip: 'Generate / Refresh playlists',
                 icon: const AppIcon.adaptive(Icons.refresh),
@@ -294,6 +304,9 @@ class _AiPlaylistsPageState extends State<AiPlaylistsPage> {
                     onSavePlaylist: widget.onSavePlaylist == null
                         ? null
                         : () => widget.onSavePlaylist!(playlist),
+                    onDeletePlaylist: widget.onDeletePlaylist == null
+                        ? null
+                        : () => widget.onDeletePlaylist!(playlist),
                     onPlayTrack: widget.onPlayTrack == null
                         ? null
                         : (track, trackIndex) =>
@@ -664,6 +677,7 @@ class SmartPlaylistCard extends StatelessWidget {
     this.onPlayPlaylist,
     this.onEnqueuePlaylist,
     this.onSavePlaylist,
+    this.onDeletePlaylist,
     this.onPlayTrack,
     this.onEnqueueTrack,
     this.onDismissTrack,
@@ -675,6 +689,7 @@ class SmartPlaylistCard extends StatelessWidget {
   final VoidCallback? onPlayPlaylist;
   final VoidCallback? onEnqueuePlaylist;
   final VoidCallback? onSavePlaylist;
+  final VoidCallback? onDeletePlaylist;
   final void Function(SmartShuffleCandidate track, int index)? onPlayTrack;
   final ValueChanged<SmartShuffleCandidate>? onEnqueueTrack;
   final ValueChanged<SmartShuffleCandidate>? onDismissTrack;
@@ -770,6 +785,15 @@ class SmartPlaylistCard extends StatelessWidget {
                             : colors.onSurfaceVariant,
                       ),
                       onPressed: onSavePlaylist,
+                    ),
+                  if (onDeletePlaylist != null)
+                    AppIconButton(
+                      tooltip: 'Delete playlist',
+                      icon: AppIcon.adaptive(
+                        Icons.delete_outline,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      onPressed: onDeletePlaylist,
                     ),
                 ],
               ),

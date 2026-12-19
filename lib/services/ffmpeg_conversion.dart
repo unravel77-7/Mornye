@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:mornye/services/audio_metadata_mapper.dart';
 import 'package:mornye/services/ffmpeg_metadata.dart';
 import 'package:mornye/services/ffmpeg_models.dart';
@@ -576,7 +577,8 @@ abstract final class FFmpegConversion {
       return null;
     }
     final outputPaths = <String>[];
-    final inputExt = audioPath.toLowerCase().split('.').last;
+    final rawExt = p.extension(audioPath).toLowerCase();
+    final inputExt = rawExt.startsWith('.') ? rawExt.substring(1) : rawExt;
     final outputExt = const {'flac', 'wav', 'ape', 'wv'}.contains(inputExt)
         ? 'flac'
         : inputExt;

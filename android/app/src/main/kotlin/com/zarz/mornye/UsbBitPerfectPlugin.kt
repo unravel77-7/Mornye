@@ -37,6 +37,9 @@ class UsbBitPerfectPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Even
     private lateinit var appContext: Context
     private var sink: EventChannel.EventSink? = null
     private val main = Handler(Looper.getMainLooper())
+    private val routeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "MornyeAudioRoute").apply { isDaemon = true }
+    }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         methods = MethodChannel(binding.binaryMessenger, "com.zarz.mornye/usb_pcm")
@@ -49,13 +52,17 @@ class UsbBitPerfectPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Even
             if (call.method != "read") return@setMethodCallHandler result.notImplemented()
             val path = call.argument<String>("path")
             // Opening an extractor touches storage; keep it off the main thread.
-            Thread {
-                val info = runCatching { AudioRouteInfo.read(appContext, path) }
-                main.post {
-                    info.onSuccess(result::success)
-                        .onFailure { result.error("audio_route", it.message, null) }
+            if (!routeExecutor.isShutdown) {
+                routeExecutor.execute {
+                    val info = runCatching { AudioRouteInfo.read(appContext, path) }
+                    main.post {
+                        info.onSuccess(result::success)
+                            .onFailure { result.error("audio_route", it.message, null) }
+                    }
                 }
-            }.start()
+            } else {
+                result.error("audio_route", "Plugin detached", null)
+            }
         }
         spatialAudio = EventChannel(binding.binaryMessenger, "com.zarz.mornye/spatial_audio")
         spatialAudio.setStreamHandler(SpatialAudioEvents(appContext).also { spatialAudioEvents = it })
@@ -157,6 +164,7 @@ class UsbBitPerfectPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Even
         spatialAudioEvents?.onCancel(null)
         spatialAudioEvents = null
         sink = null
+        routeExecutor.shutdown()
         direct?.dispose()
         direct = null
         hiRes?.dispose()

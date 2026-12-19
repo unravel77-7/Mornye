@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:app_links/app_links.dart';
 import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/share_intent_service.dart';
 import 'package:mornye/utils/logger.dart';
 
 final _log = AppLogger('DeepLinks');
@@ -11,21 +12,25 @@ final _log = AppLogger('DeepLinks');
 /// (Apple events on macOS, the single-instance forwarding in the Windows and
 /// Linux runners). Extension callbacks go to the backend inbox, which then
 /// raises `extensionAuthCallbackReceived` like the mobile hosts do.
+/// `mornye://track` and `mornye://album` share links go to [ShareIntentService].
 class DesktopDeepLinks {
   DesktopDeepLinks({
     Stream<Uri>? links,
     Future<bool> Function(String url)? queueCallback,
+    void Function(String url)? onShareLink,
   }) : _links = links,
        _queueCallback =
-           queueCallback ?? PlatformBridge.queueExtensionCallbackUrl;
+           queueCallback ?? PlatformBridge.queueExtensionCallbackUrl,
+       _onShareLink = onShareLink ?? ((url) => ShareIntentService().injectUrl(url));
 
   final Stream<Uri>? _links;
   final Future<bool> Function(String url) _queueCallback;
+  final void Function(String url) _onShareLink;
   StreamSubscription<Uri>? _subscription;
 
   static bool isAppLink(Uri uri) => uri.scheme.toLowerCase() == 'mornye';
 
-  /// The URL without its query, which carries one time codes and grants.
+  /// The URL without its query, which carries one time codes, grants, or share metadata.
   static String describe(Uri uri) =>
       '${uri.scheme}://${uri.host}${uri.path}${uri.hasQuery ? '?...' : ''}';
 
@@ -38,10 +43,14 @@ class DesktopDeepLinks {
     );
   }
 
-  /// Returns whether the backend accepted [uri] as an extension callback.
+  /// Returns whether [uri] was accepted as a share link or extension callback.
   Future<bool> handle(Uri uri) async {
     if (!isAppLink(uri)) return false;
     _log.i('Received deep link ${describe(uri)}');
+    if (MornyeShareLink.isShareLink(uri)) {
+      _onShareLink(uri.toString());
+      return true;
+    }
     try {
       final queued = await _queueCallback(uri.toString());
       if (!queued) _log.d('Deep link is not an extension callback');

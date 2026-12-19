@@ -36,7 +36,8 @@ class CrossExtensionShareService {
     required String type,
     required String sourceExtensionId,
   }) async {
-    final queryArtist = primaryArtistName(artists);
+    final primary = primaryArtistName(artists).trim();
+    final queryArtist = primary.isEmpty ? artists.trim() : primary;
     final results = await PlatformBridge.findCollectionAcrossExtensions(
       name: name,
       artists: queryArtist,

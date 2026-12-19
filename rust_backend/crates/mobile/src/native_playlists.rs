@@ -58,10 +58,17 @@ pub(crate) fn execute(
                             title.to_owned()
                         } else {
                             format!("{artist} - {title}")
-                        };
+                        }
+                        .replace(['\r', '\n'], " ");
                         let source = entry["path"]
                             .as_str()
                             .ok_or_else(|| io::Error::other("Missing M3U entry path"))?;
+                        if source.contains(['\r', '\n']) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "M3U entry path must not contain newlines",
+                            ));
+                        }
                         writeln!(file, "#EXTINF:{duration},{display}\n{source}")?;
                     }
                     file.flush()

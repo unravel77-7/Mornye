@@ -654,7 +654,7 @@ _watchPlaybackMode(
           ref.read(settingsProvider.notifier).setAutoplay(!selected);
     case PlayerPlaybackMode.shuffle:
       final smartMode = ref.watch(smartShuffleModeProvider);
-      final isRemote = controller.remote != null;
+      final isRemote = ref.watch(activeRemotePlaybackProvider) != null;
       final shuffleAll = ref.watch(
         playbackStateProvider.select(
           (state) => state.value?.shuffleMode == AudioServiceShuffleMode.all,
@@ -743,7 +743,7 @@ class PlayerPlaybackModeButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (mode == PlayerPlaybackMode.shuffle &&
-        ref.read(musicPlayerControllerProvider).remote == null) {
+        ref.watch(activeRemotePlaybackProvider) == null) {
       final smartMode = ref.watch(smartShuffleModeProvider);
       final shuffleAll = ref.watch(
         playbackStateProvider.select(

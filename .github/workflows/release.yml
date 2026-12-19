@@ -520,7 +520,7 @@ jobs:
           MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
           MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
         run: |
-          identity="$(bash scripts/setup_macos_signing.sh)"
+          identity="$(bash scripts/setup_macos_signing.sh | tr -d '\r\n')"
           echo "MORNYE_CODE_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       # The Xcode "Embed Rust Backend" and "Embed FFmpeg" phases embed the
@@ -636,6 +636,8 @@ jobs:
           file="patches/flutter/${version}-desktop-engine.version"
           if [[ -f "$file" ]]; then
             read -r engine < "$file"
+            engine="${engine%$'\r'}"
+            engine="${engine%$'\n'}"
             echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
           fi
 
@@ -872,6 +874,8 @@ jobs:
           file="patches/flutter/${version}-desktop-engine.version"
           if [[ -f "$file" ]]; then
             read -r engine < "$file"
+            engine="${engine%$'\r'}"
+            engine="${engine%$'\n'}"
             echo "FLUTTER_PREBUILT_ENGINE_VERSION=$engine" >> "$GITHUB_ENV"
           fi
 
@@ -908,10 +912,10 @@ jobs:
           $bundle = 'build\windows\${{ matrix.arch }}\runner\Release'
           Get-ChildItem -LiteralPath $bundle -Recurse -File -Include '*.pdb','*.lib','*.exp','*.ilk' | Remove-Item -Force -ErrorAction SilentlyContinue
           ./scripts/check_windows_bundle.ps1 -BundleDir $bundle -Arch ${{ matrix.arch }}
-          "MORNYE_WINDOWS_BUNDLE=$bundle" >> $env:GITHUB_ENV
+          "MORNYE_WINDOWS_BUNDLE=$($bundle.Trim())" >> $env:GITHUB_ENV
           $productVersion = (Get-Item "$bundle\mornye.exe").VersionInfo.ProductVersion
           if ([string]::IsNullOrWhiteSpace($productVersion)) { throw 'App ProductVersion is missing' }
-          "MORNYE_WINDOWS_APP_VERSION=$productVersion" >> $env:GITHUB_ENV
+          "MORNYE_WINDOWS_APP_VERSION=$($productVersion.Trim() -replace '[\r\n]', '')" >> $env:GITHUB_ENV
 
       - name: Upload unsigned app for signing
         id: unsigned-app
@@ -956,7 +960,7 @@ jobs:
           $installer = Get-Item "build\desktop\Mornye-$env:VERSION-windows-${{ matrix.arch }}-setup.exe"
           $productVersion = $installer.VersionInfo.ProductVersion
           if ([string]::IsNullOrWhiteSpace($productVersion)) { throw 'Installer ProductVersion is missing' }
-          "MORNYE_WINDOWS_INSTALLER_VERSION=$productVersion" >> $env:GITHUB_ENV
+          "MORNYE_WINDOWS_INSTALLER_VERSION=$($productVersion.Trim() -replace '[\r\n]', '')" >> $env:GITHUB_ENV
 
       - name: Upload unsigned installer for signing
         id: unsigned-installer

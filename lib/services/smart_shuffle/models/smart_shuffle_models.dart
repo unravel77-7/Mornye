@@ -2,6 +2,8 @@
 /// Temp Cache.
 library;
 
+import 'package:mornye/utils/artist_utils.dart' show primaryArtistTagValue;
+
 /// Playback shuffle mode presented by player controls.
 enum SmartShuffleMode { off, shuffle, smartShuffle }
 
@@ -67,7 +69,7 @@ class SmartShuffleCandidate {
   final Map<String, dynamic> extra;
 
   static final RegExp mashupSeparatorPattern = RegExp(
-    r'\s+(?:x|×|vs\.?)\s+|\s*/\s*',
+    r'\s+(?:x|×|vs\.?)\s+',
     caseSensitive: false,
   );
   static final RegExp editOrMashupTitlePattern = RegExp(
@@ -78,6 +80,11 @@ class SmartShuffleCandidate {
     r'\b(slowed|ultra|sped\s*up|speed\s*up|reverb|mashup|nightcore|tiktok|tik\s*tok|edit|remix|version|ver\.?|audio|loop)\b',
     caseSensitive: false,
   );
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+  static final RegExp _hyphenPattern = RegExp(
+    r'[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uFE58\uFE63\uFF0D]',
+  );
+  static final RegExp _windowsDrivePathPattern = RegExp(r'^[a-zA-Z]:[\\/]');
 
   /// Returns true if [title] looks like a mashup (`A x B`) or slowed/sped-up/
   /// reverb community edit whose uploader artist may be a small re-uploader.
@@ -95,7 +102,7 @@ class SmartShuffleCandidate {
     final cleaned = title
         .replaceAll(_decorativeBracketPattern, ' ')
         .replaceAll(_editNoiseInComponentPattern, ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(_whitespacePattern, ' ')
         .trim();
     if (cleaned.isEmpty) return const <String>[];
     final parts = cleaned
@@ -103,7 +110,7 @@ class SmartShuffleCandidate {
         .map(
           (p) => p
               .replaceAll(_nonWordSpacePattern, ' ')
-              .replaceAll(RegExp(r'\s+'), ' ')
+              .replaceAll(_whitespacePattern, ' ')
               .trim(),
         )
         .where((p) => p.length >= 3)
@@ -119,7 +126,10 @@ class SmartShuffleCandidate {
   static final RegExp _decorativeBracketPattern = RegExp(
     r'[\(\[][^\)\]]*[\)\]]',
   );
-  static final RegExp _nonWordSpacePattern = RegExp(r'[^\p{L}\p{N}\s]', unicode: true);
+  static final RegExp _nonWordSpacePattern = RegExp(
+    r'[^\p{L}\p{M}\p{N}\s]',
+    unicode: true,
+  );
 
   /// Unified cache/in-flight deduplication key normalized across punctuation
   /// and decorative parentheticals while keeping distinct audio variants separate.
@@ -127,30 +137,23 @@ class SmartShuffleCandidate {
     required String title,
     required String artist,
   }) {
-    final hyphenPattern = RegExp(
-      r'[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uFE58\uFE63\uFF0D]',
-    );
-    String cleanTitle = title.replaceAll(hyphenPattern, '-').trim().toLowerCase();
+    String cleanTitle = title
+        .replaceAll(_hyphenPattern, '-')
+        .trim()
+        .toLowerCase();
     cleanTitle = cleanTitle.replaceAllMapped(_decorativeBracketPattern, (m) {
       final segment = m.group(0) ?? '';
       return _distinctVariantPattern.hasMatch(segment) ? ' $segment ' : ' ';
     });
     cleanTitle = cleanTitle
         .replaceAll(_nonWordSpacePattern, ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(_whitespacePattern, ' ')
         .trim();
 
-    var primaryArtist = artist.trim().toLowerCase();
-    final splitMatch = RegExp(
-      r'\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bx\b)\s*',
-      caseSensitive: false,
-    ).firstMatch(primaryArtist);
-    if (splitMatch != null && splitMatch.start > 0) {
-      primaryArtist = primaryArtist.substring(0, splitMatch.start).trim();
-    }
+    var primaryArtist = primaryArtistTagValue(artist).toLowerCase();
     primaryArtist = primaryArtist
         .replaceAll(_nonWordSpacePattern, ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(_whitespacePattern, ' ')
         .trim();
 
     if (cleanTitle.isEmpty && primaryArtist.isEmpty) return '';
@@ -161,6 +164,7 @@ class SmartShuffleCandidate {
   /// a unified normalized song key so Play Now and Smart Shuffle share cache.
   String get trackKey {
     if (source.startsWith('/') ||
+        _windowsDrivePathPattern.hasMatch(source) ||
         source.contains('://') ||
         source.startsWith('content:') ||
         source.startsWith('file:')) {
@@ -248,7 +252,7 @@ class SmartShuffleCandidate {
       extensionId: json['extensionId']?.toString(),
       providerTrackId: json['providerTrackId']?.toString(),
       cachedLocalPath: json['cachedLocalPath']?.toString(),
-      score: (json['score'] as num?)?.toDouble() ?? 0.0,
+      score: _finiteDouble(json['score'], fallback: 0.0),
       reason: json['reason']?.toString(),
       extra: (json['extra'] as Map?)?.cast<String, dynamic>() ?? const {},
     );
@@ -359,7 +363,7 @@ class TrackFeedbackEvent {
       kind: kind,
       listenedMs: (json['listenedMs'] as num?)?.toInt() ?? 0,
       durationMs: (json['durationMs'] as num?)?.toInt(),
-      completionRatio: (json['completionRatio'] as num?)?.toDouble(),
+      completionRatio: _nullableFiniteDouble(json['completionRatio']),
       occurredAt:
           DateTime.tryParse(json['occurredAt']?.toString() ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0),
@@ -643,6 +647,16 @@ class SmartShuffleConfig {
       'ignoredVerificationExtensions': ignoredVerificationExtensions,
   };
 
+  /// Migrates deprecated Groq model IDs while preserving valid preset models
+  /// such as `qwen/qwen3.8-27b`.
+  static String normalizeGroqModel(String model) {
+    final trimmed = model.trim();
+    if (trimmed == 'qwen3.8-27b' || trimmed == 'llama-3.1-8b-instant') {
+      return 'openai/gpt-oss-120b';
+    }
+    return trimmed;
+  }
+
   factory SmartShuffleConfig.fromJson(
     Map<String, dynamic> json, {
     String? geminiApiKey,
@@ -662,15 +676,12 @@ class SmartShuffleConfig {
     );
     var aiModel = json['aiModel']?.toString() ?? '';
     if (aiProvider == AiProviderType.groq) {
-      if (aiModel == 'qwen3.8-27b' ||
-          aiModel == 'qwen/qwen3.8-27b' ||
-          aiModel == 'llama-3.1-8b-instant') {
-        aiModel = 'openai/gpt-oss-120b';
-      }
+      aiModel = normalizeGroqModel(aiModel);
     }
-    var threshold =
-        (json['prefetchThreshold'] as num?)?.toDouble() ??
-        defaultPrefetchThreshold;
+    var threshold = _finiteDouble(
+      json['prefetchThreshold'],
+      fallback: defaultPrefetchThreshold,
+    );
     var aheadCount =
         (json['prefetchAheadCount'] as num?)?.toInt() ??
         defaultPrefetchAheadCount;
@@ -685,6 +696,20 @@ class SmartShuffleConfig {
     } else if (configVersion < 3 && aheadCount <= 4) {
       aheadCount = defaultPrefetchAheadCount;
     }
+    final maxCacheBytes = ((json['maxCacheBytes'] as num?)?.toInt() ??
+            defaultMaxCacheBytes)
+        .clamp(16 * 1024 * 1024, 20 * 1024 * 1024 * 1024);
+    final cacheSoftMarginBytes =
+        ((json['cacheSoftMarginBytes'] as num?)?.toInt() ??
+                defaultCacheSoftMarginBytes)
+            .clamp(0, maxCacheBytes ~/ 2);
+    final aiTimeoutMs = ((json['aiTimeoutMs'] as num?)?.toInt() ??
+            defaultAiTimeoutMs)
+        .clamp(2000, 45000);
+    final discoveryLevel = _finiteDouble(
+      json['discoveryLevel'],
+      fallback: defaultDiscoveryLevel,
+    ).clamp(0.0, 1.0).toDouble();
     return SmartShuffleConfig(
       mode: mode,
       aiProvider: aiProvider,
@@ -694,21 +719,13 @@ class SmartShuffleConfig {
       groqApiKey: groqApiKey ?? defaultGroqApiKey,
       openAiCompatibleApiKey:
           openAiCompatibleApiKey ?? defaultOpenAiCompatibleApiKey,
-      maxCacheBytes:
-          (json['maxCacheBytes'] as num?)?.toInt() ?? defaultMaxCacheBytes,
-      cacheSoftMarginBytes:
-          (json['cacheSoftMarginBytes'] as num?)?.toInt() ??
-          defaultCacheSoftMarginBytes,
+      maxCacheBytes: maxCacheBytes,
+      cacheSoftMarginBytes: cacheSoftMarginBytes,
       prefetchThreshold: threshold.clamp(0.01, 0.99).toDouble(),
       prefetchAheadCount: aheadCount.clamp(1, 8),
       allowRemoteDiscovery: json['allowRemoteDiscovery'] != false,
-      aiTimeoutMs:
-          (json['aiTimeoutMs'] as num?)?.toInt() ?? defaultAiTimeoutMs,
-      discoveryLevel:
-          ((json['discoveryLevel'] as num?)?.toDouble() ??
-                  defaultDiscoveryLevel)
-              .clamp(0.0, 1.0)
-              .toDouble(),
+      aiTimeoutMs: aiTimeoutMs,
+      discoveryLevel: discoveryLevel,
       preferredProvider: json['preferredProvider']?.toString() ?? '',
       wifiQuality: json['wifiQuality']?.toString().isNotEmpty == true
           ? json['wifiQuality'].toString()
@@ -768,6 +785,18 @@ class TempCacheStats {
       evictedCount: (json['evictedCount'] as num?)?.toInt() ?? 0,
     );
   }
+}
+
+double _finiteDouble(Object? raw, {required double fallback}) {
+  final value = (raw as num?)?.toDouble();
+  if (value == null || !value.isFinite) return fallback;
+  return value;
+}
+
+double? _nullableFiniteDouble(Object? raw) {
+  final value = (raw as num?)?.toDouble();
+  if (value == null || !value.isFinite) return null;
+  return value;
 }
 
 List<String> _stringList(Object? raw) {

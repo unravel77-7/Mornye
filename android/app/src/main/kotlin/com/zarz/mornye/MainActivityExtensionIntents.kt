@@ -7,7 +7,14 @@ import kotlinx.coroutines.withContext
 internal fun MainActivity.handleVerificationNotificationIntent(intent: Intent?) {
     if (intent?.action != VerificationNotificationIntent.ACTION) return
     val payload = intent.getStringExtra(VerificationNotificationIntent.PAYLOAD)
-        ?.takeIf { it.isNotBlank() } ?: return
+        ?.takeIf { it.isNotBlank() && it.length <= 16384 } ?: return
+    val validJson = try {
+        org.json.JSONObject(payload)
+        true
+    } catch (_: Exception) {
+        false
+    }
+    if (!validJson) return
     pendingVerificationNotification = payload
     intent.removeExtra(VerificationNotificationIntent.PAYLOAD)
     // Keep the payload until Dart is initialized and explicitly consumes it.
@@ -47,7 +54,12 @@ internal suspend fun MainActivity.processPendingExtensionCallbacks() {
             }
         }
         val current = intent?.data
-        if (current?.getQueryParameter("state") == callback.state) intent.data = null
+        val currentState = try {
+            current?.getQueryParameter("state")
+        } catch (_: UnsupportedOperationException) {
+            null
+        }
+        if (currentState == callback.state) intent?.data = null
     }
 }
 

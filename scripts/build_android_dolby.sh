@@ -12,11 +12,19 @@ work="$output/work"
 java="$output/java/androidx/media3/decoder/ffmpeg"
 mkdir -p "$work" "$java"
 
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
 fetch() {
     local url=$1 dest=$2 expected=$3
-    if [[ ! -f "$dest" ]] || [[ "$(shasum -a 256 "$dest" | cut -d' ' -f1)" != "$expected" ]]; then
+    if [[ ! -f "$dest" ]] || [[ "$(sha256_of "$dest")" != "$expected" ]]; then
         curl -fLsS --retry 3 "$url" -o "$dest.part"
-        [[ "$(shasum -a 256 "$dest.part" | cut -d' ' -f1)" == "$expected" ]] || {
+        [[ "$(sha256_of "$dest.part")" == "$expected" ]] || {
             echo "Checksum mismatch for $url" >&2
             exit 1
         }
@@ -48,6 +56,10 @@ fetch "$base/jni/ffmpeg_jni.cc" "$work/ffmpeg_jni.cc" \
     68e6919f91cf810a86ee44ca8d045e60df2e45b31a75ed2985b8100043e4ad4b
 
 tools=("$ndk"/toolchains/llvm/prebuilt/*/bin)
+if [[ ${#tools[@]} -eq 0 || ! -d "${tools[0]}" ]]; then
+    echo "Error: NDK LLVM toolchain not found under $ndk/toolchains/llvm/prebuilt/*/bin" >&2
+    exit 1
+fi
 bin=${tools[0]}
 for abi in "$@"; do
     case "$abi" in

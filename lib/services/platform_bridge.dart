@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -1096,7 +1097,7 @@ class PlatformBridge {
       routedPayload,
     );
     if (response['success'] != true) {
-      final error = response['error'] ?? 'Unknown error';
+      final error = _redactForLog((response['error'] ?? 'Unknown error').toString());
       final errorType = response['error_type'] ?? '';
       _log.e('Download failed: $error (type: $errorType)');
     }
@@ -2024,11 +2025,16 @@ class PlatformBridge {
     final settingsJson = jsonEncode(settings);
     final payloadDir = await _nativeWorkerPayloadDir();
     await _cleanupNativeWorkerPayloads(payloadDir);
-    final stamp = DateTime.now().microsecondsSinceEpoch;
-    final requestPath = '${payloadDir.path}/requests_$stamp.json';
-    final settingsPath = '${payloadDir.path}/settings_$stamp.json';
-    await File(requestPath).writeAsString(requestsJson, flush: true);
-    await File(settingsPath).writeAsString(settingsJson, flush: true);
+    final requestPath = await _writePrivatePayloadFile(
+      payloadDir,
+      'requests',
+      requestsJson,
+    );
+    final settingsPath = await _writePrivatePayloadFile(
+      payloadDir,
+      'settings',
+      settingsJson,
+    );
     try {
       await _channel.invokeMethod('startNativeDownloadWorker', {
         'requests_path': requestPath,
@@ -2047,9 +2053,11 @@ class PlatformBridge {
   }) async {
     if (requests.isEmpty) return;
     final payloadDir = await _nativeWorkerPayloadDir();
-    final stamp = DateTime.now().microsecondsSinceEpoch;
-    final requestPath = '${payloadDir.path}/append_$stamp.json';
-    await File(requestPath).writeAsString(jsonEncode(requests), flush: true);
+    final requestPath = await _writePrivatePayloadFile(
+      payloadDir,
+      'append',
+      jsonEncode(requests),
+    );
     try {
       await _channel.invokeMethod('appendNativeDownloadWorkerRequests', {
         'run_id': runId,
@@ -2078,6 +2086,44 @@ class PlatformBridge {
 
   static Future<void> _deleteFileIfExists(String path) async {
     await deleteFileQuietly(File(path));
+  }
+
+  static String _redactForLog(String message) => message
+      .replaceAll(RegExp(r'https?://\S+', caseSensitive: false), '[url]')
+      .replaceAll(
+        RegExp(
+          r'((?:token|access_token|api_key|apikey|authorization|sig|signature|secret|password)\s*[=:]\s*)[^\s&;,]+',
+          caseSensitive: false,
+        ),
+        r'$1[redacted]',
+      );
+
+  static Future<String> _writePrivatePayloadFile(
+    Directory payloadDir,
+    String prefix,
+    String content,
+  ) async {
+    final nonce = Random.secure().nextInt(0x7fffffff).toRadixString(16);
+    final file = File(
+      '${payloadDir.path}/${prefix}_${DateTime.now().microsecondsSinceEpoch}_$nonce.json',
+    );
+    await file.create(exclusive: true);
+    try {
+      if (Platform.isLinux || Platform.isMacOS || Platform.isAndroid) {
+        final chmod = await Process.run('chmod', ['600', file.path]);
+        if (chmod.exitCode != 0) {
+          throw FileSystemException(
+            'Could not restrict payload file permissions',
+            file.path,
+          );
+        }
+      }
+      await file.writeAsString(content, flush: true);
+      return file.path;
+    } catch (_) {
+      await deleteFileQuietly(file);
+      rethrow;
+    }
   }
 
   static Future<Directory> _nativeWorkerPayloadDir() async {

@@ -174,8 +174,11 @@ internal object UsbDirectFormats {
     }
 
     /** Frames before [targetUs] in a buffer starting at [timeUs], rounded up like the PCM path. */
-    fun skipFrames(timeUs: Long, targetUs: Long, rate: Int): Long =
-        if (timeUs < targetUs) ((targetUs - timeUs) * rate + 999999) / 1000000 else 0
+    fun skipFrames(timeUs: Long, targetUs: Long, rate: Int): Long {
+        if (timeUs >= targetUs || rate <= 0) return 0L
+        val deltaUs = targetUs - timeUs
+        return (deltaUs / 1_000_000) * rate + ((deltaUs % 1_000_000) * rate + 999_999) / 1_000_000
+    }
 
     /**
      * Rounds decoder floats to [precision] bits inside [outputBits]

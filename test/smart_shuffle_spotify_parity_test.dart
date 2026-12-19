@@ -1661,6 +1661,368 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 250));
     });
   });
+
+  group('Smart Shuffle runtime hardening', () {
+    test('rejects EXISTS: path outside staging and preserves non-cache backup files', () async {
+      final cacheDir = Directory('${tempDir.path}/smart_shuffle_cache');
+      final backupDir = Directory('${tempDir.path}/smart_shuffle_cache_backup');
+      await cacheDir.create(recursive: true);
+      await backupDir.create(recursive: true);
+      final outsideFile = File('${backupDir.path}/important.flac');
+      await outsideFile.writeAsBytes(
+        <int>[0x66, 0x4C, 0x61, 0x43, ...List<int>.filled(4100, 1)],
+      );
+
+      final cache = TempTrackCache(cacheDirectory: cacheDir);
+      await cache.initialize(const SmartShuffleConfig());
+      await expectLater(
+        cache.registerTempFile(
+          trackKey: 'evil',
+          tempFilePath: outsideFile.path,
+          allowedRoot: '${cacheDir.path}/staging',
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      final resolver = MornyeTrackResolver(
+        searchLibrary: ({
+          required query,
+          required kind,
+          required includeLocal,
+          limit = 40,
+          offset = 0,
+        }) async => const [],
+        getInstalledExtensions: () async => [
+          {
+            'id': 'ext-a',
+            'displayName': 'Ext A',
+            'enabled': true,
+            'hasDownloadProvider': true,
+            'qualityOptions': [
+              {'id': 'LOSSLESS', 'label': 'FLAC'},
+            ],
+          },
+        ],
+        downloadByStrategy: ({
+          required payload,
+          useExtensions,
+          useFallback,
+        }) async => {
+          'success': true,
+          'file_path': 'EXISTS:${outsideFile.path}',
+          'format': 'flac',
+        },
+        acquireDownloadDirectory: (path) async => path,
+        releaseDownloadDirectory: (_) async {},
+        clearItemProgress: (_) async {},
+        cancelDownload: (_) async {},
+        temporaryDirectory: () async => tempDir,
+      );
+
+      final resolved = await resolver.resolvePlayableSource(
+        candidate: const SmartShuffleCandidate(
+          id: 't1',
+          title: 'Song',
+          artist: 'Artist',
+          album: 'Album',
+          source: 'extension://ext-a/t1',
+          origin: CandidateOrigin.extension,
+          extensionId: 'ext-a',
+          providerTrackId: 't1',
+        ),
+        cache: cache,
+        config: const SmartShuffleConfig(allowRemoteDiscovery: true),
+      );
+      expect(resolved, isNull);
+
+      final coordinator = SmartShuffleCoordinator(
+        cache: cache,
+        resolver: resolver,
+        brain: _StubSmartShuffleBrain(),
+        preferences: () async {
+          SharedPreferences.setMockInitialValues(<String, Object>{});
+          return SharedPreferences.getInstance();
+        },
+      );
+      await coordinator.initialize();
+      expect(coordinator.isTempCachedSourcePath(outsideFile.path), isFalse);
+      await coordinator.recoverUnplayableSource(
+        PlayableMedia(
+          id: 't1',
+          source: outsideFile.path,
+          title: 'Song',
+          artist: 'Artist',
+          album: 'Album',
+        ),
+        outsideFile.path,
+      );
+      expect(await outsideFile.exists(), isTrue);
+      coordinator.dispose();
+    });
+
+    test('updateLimits preserves active staging and in-flight .part files', () async {
+      final cacheDir = Directory('${tempDir.path}/cache_limits');
+      final cache = TempTrackCache(cacheDirectory: cacheDir);
+      await cache.initialize(const SmartShuffleConfig());
+
+      final staging = await cache.stagingDirectory();
+      final stagedFile = File('${staging.path}/active.tmp');
+      await stagedFile.writeAsString('in-flight');
+      final partFile = File('${cacheDir.path}/download.part');
+      await partFile.writeAsString('partial');
+
+      await cache.updateLimits(
+        const SmartShuffleConfig(maxCacheBytes: 300 * 1024 * 1024),
+      );
+
+      expect(await stagedFile.exists(), isTrue);
+      expect(await partFile.exists(), isTrue);
+    });
+
+    test('rejects truncated HTTP downloads and invalid audio headers', () async {
+      final cacheDir = Directory('${tempDir.path}/cache_http');
+      final client = MockClient.streaming((request, _) async {
+        final body = Stream<List<int>>.fromIterable([
+          <int>[0x66, 0x4C, 0x61, 0x43, ...List<int>.filled(5000, 0)],
+        ]);
+        return http.StreamedResponse(
+          body,
+          200,
+          contentLength: 10000, // advertised length larger than body
+          headers: const {'content-type': 'audio/flac'},
+        );
+      });
+      final cache = TempTrackCache(
+        cacheDirectory: cacheDir,
+        httpClient: client,
+      );
+      await cache.initialize(const SmartShuffleConfig());
+      await expectLater(
+        cache.cacheTrack(
+          trackKey: 'trunc',
+          sourcePathOrUrl: 'https://example.com/track.flac',
+        ),
+        throwsA(isA<HttpException>()),
+      );
+
+      final utf16File = File('${tempDir.path}/utf16.mp3');
+      await utf16File.writeAsBytes(
+        <int>[0xFF, 0xFE, 0x00, 0x00, ...List<int>.filled(4100, 0)],
+      );
+      expect(await TempTrackCache.sniffNormalizedExtension(utf16File), isNull);
+
+      final noiseFile = File('${tempDir.path}/noise.mp3');
+      await noiseFile.writeAsBytes(
+        <int>[0xFF, 0xFF, 0xFF, 0xFF, ...List<int>.filled(4100, 0)],
+      );
+      expect(await TempTrackCache.sniffNormalizedExtension(noiseFile), isNull);
+
+      final heicFile = File('${tempDir.path}/photo.m4a');
+      await heicFile.writeAsBytes(<int>[
+        0x00, 0x00, 0x00, 0x18,
+        0x66, 0x74, 0x79, 0x70, // ftyp
+        0x68, 0x65, 0x69, 0x63, // heic
+        ...List<int>.filled(4100, 0),
+      ]);
+      expect(await TempTrackCache.sniffNormalizedExtension(heicFile), isNull);
+    });
+
+    test('CV stripping matches voice actor and not-found does not degrade providers', () async {
+      final cacheDir = Directory('${tempDir.path}/cache_cv');
+      final cache = TempTrackCache(cacheDirectory: cacheDir);
+      await cache.initialize(const SmartShuffleConfig());
+      final triedProviders = <String>[];
+
+      final resolver = MornyeTrackResolver(
+        searchLibrary: ({
+          required query,
+          required kind,
+          required includeLocal,
+          limit = 40,
+          offset = 0,
+        }) async => const [],
+        getInstalledExtensions: () async => [
+          {
+            'id': 'main-ext',
+            'display_name': 'Main Ext',
+            'enabled': true,
+            'has_download_provider': true,
+            'has_metadata_provider': true,
+            'quality_options': [
+              {'id': 'LOSSLESS', 'label': 'FLAC'},
+            ],
+          },
+        ],
+        searchMetadataProviders: (query, {limit = 20, includeExtensions = true}) async => [
+          {
+            'id': 'hit-1',
+            'name': '儚いキスで終わらせて',
+            'artists': '日笠陽子',
+            'album_name': 'Single',
+            'source': 'main-ext',
+          },
+        ],
+        downloadByStrategy: ({
+          required payload,
+          useExtensions,
+          useFallback,
+        }) async {
+          triedProviders.add(payload.service);
+          return {
+            'success': false,
+            'error_type': 'not_found',
+            'error': 'Track not found on provider',
+          };
+        },
+        acquireDownloadDirectory: (path) async => path,
+        releaseDownloadDirectory: (_) async {},
+        clearItemProgress: (_) async {},
+        cancelDownload: (_) async {},
+        temporaryDirectory: () async => tempDir,
+        preferences: () async {
+          SharedPreferences.setMockInitialValues(<String, Object>{});
+          return SharedPreferences.getInstance();
+        },
+      );
+
+      // Run 5 separate "not found" resolutions on the same provider — it must
+      // NOT be degraded or skipped.
+      for (var i = 0; i < 5; i++) {
+        await resolver.resolvePlayableSource(
+          candidate: SmartShuffleCandidate(
+            id: 'cv-$i',
+            title: '儚いキスで終わらせて',
+            artist: '橘陽菜(CV:日笠陽子)',
+            album: 'Single',
+            source: 'extension://main-ext/cv-$i',
+            origin: CandidateOrigin.extension,
+            extensionId: 'main-ext',
+            providerTrackId: 'cv-$i',
+          ),
+          cache: cache,
+          config: const SmartShuffleConfig(allowRemoteDiscovery: true),
+        );
+      }
+      expect(triedProviders.length, 5);
+    });
+
+    test('raceFastest loser does not overwrite or delete winning cached file', () async {
+      final cacheDir = Directory('${tempDir.path}/cache_race');
+      final cache = TempTrackCache(cacheDirectory: cacheDir);
+      await cache.initialize(const SmartShuffleConfig());
+      final slowRelease = Completer<void>();
+
+      final resolver = MornyeTrackResolver(
+        searchLibrary: ({
+          required query,
+          required kind,
+          required includeLocal,
+          limit = 40,
+          offset = 0,
+        }) async => const [],
+        getInstalledExtensions: () async => [
+          {
+            'id': 'fast-ext',
+            'display_name': 'Fast',
+            'enabled': true,
+            'has_download_provider': true,
+            'quality_options': [
+              {'id': 'LOSSLESS', 'label': 'FLAC'},
+            ],
+          },
+          {
+            'id': 'slow-ext',
+            'display_name': 'Slow',
+            'enabled': true,
+            'has_download_provider': true,
+            'quality_options': [
+              {'id': 'LOSSLESS', 'label': 'FLAC'},
+            ],
+          },
+        ],
+        downloadByStrategy: ({
+          required payload,
+          useExtensions,
+          useFallback,
+        }) async {
+          final file = File('${payload.outputDir}/smart_shuffle_track.flac');
+          if (payload.service == 'slow-ext') {
+            await slowRelease.future;
+          }
+          await file.writeAsBytes(
+            <int>[
+              0x66,
+              0x4C,
+              0x61,
+              0x43,
+              ...List<int>.filled(4100, payload.service == 'fast-ext' ? 7 : 9),
+            ],
+          );
+          return {'success': true, 'file_path': file.path, 'format': 'flac'};
+        },
+        acquireDownloadDirectory: (path) async => path,
+        releaseDownloadDirectory: (_) async {},
+        clearItemProgress: (_) async {},
+        cancelDownload: (_) async {},
+        temporaryDirectory: () async => tempDir,
+        preferences: () async {
+          SharedPreferences.setMockInitialValues(<String, Object>{});
+          return SharedPreferences.getInstance();
+        },
+      );
+
+      final winner = await resolver.resolvePlayableSource(
+        candidate: const SmartShuffleCandidate(
+          id: 'race-1',
+          title: 'Race Track',
+          artist: 'Artist',
+          album: 'Album',
+          source: 'extension://fast-ext/race-1',
+          origin: CandidateOrigin.extension,
+          extensionId: 'fast-ext',
+          providerTrackId: 'race-1',
+        ),
+        cache: cache,
+        config: const SmartShuffleConfig(allowRemoteDiscovery: true),
+        raceFastest: true,
+      );
+      expect(winner, isNotNull);
+      final winnerBytes = await File(winner!).readAsBytes();
+      expect(winnerBytes[4], 7);
+
+      slowRelease.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(await File(winner).exists(), isTrue);
+      expect((await File(winner).readAsBytes())[4], 7);
+    });
+
+    test('updateConfig serializes concurrent writes', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final coordinator = SmartShuffleCoordinator(
+        cache: TempTrackCache(cacheDirectory: Directory('${tempDir.path}/cfg_cache')),
+        resolver: _FakeResolver(tempDir),
+        brain: _StubSmartShuffleBrain(),
+        preferences: SharedPreferences.getInstance,
+      );
+      await coordinator.initialize();
+      await Future.wait([
+        coordinator.updateConfig(
+          coordinator.config.copyWith(aiModel: 'model-1'),
+        ),
+        coordinator.updateConfig(
+          coordinator.config.copyWith(aiModel: 'model-2'),
+        ),
+        coordinator.updateConfig(
+          coordinator.config.copyWith(aiModel: 'model-3'),
+        ),
+      ]);
+      final prefs = await SharedPreferences.getInstance();
+      final decoded = jsonDecode(prefs.getString('smart_shuffle_config_v1')!)
+          as Map<String, dynamic>;
+      expect(decoded['aiModel'], 'model-3');
+      coordinator.dispose();
+    });
+  });
 }
 
 class _StubSmartShuffleBrain extends SmartShuffleBrain {

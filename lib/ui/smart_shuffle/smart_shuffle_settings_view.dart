@@ -8,6 +8,7 @@ import 'package:cupertino_ui/cupertino_ui.dart'
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/controllers/extension_auth_launcher.dart';
+import 'package:mornye/services/smart_shuffle/brain/byok_ai_curator.dart';
 import 'package:mornye/services/smart_shuffle/cache/mornye_track_resolver.dart';
 import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
 import 'package:mornye/services/smart_shuffle/smart_shuffle_debug_log.dart';
@@ -29,17 +30,10 @@ import 'package:mornye/widgets/settings_group.dart';
 import 'package:mornye/widgets/slider_value_header.dart';
 
 /// Preset free-tier models for Google Gemini BYOK curation.
-const List<String> smartShuffleGeminiModels = <String>[
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
-];
+const List<String> smartShuffleGeminiModels = ByokAiCurator.geminiPresetModels;
 
 /// Preset free-tier models for Groq BYOK curation.
-const List<String> smartShuffleGroqModels = <String>[
-  'openai/gpt-oss-120b',
-  'openai/gpt-oss-20b',
-];
+const List<String> smartShuffleGroqModels = ByokAiCurator.groqPresetModels;
 
 const int _minCacheMb = 200;
 const int _maxCacheMb = 2048;
@@ -79,6 +73,7 @@ class SmartShuffleSettingsView extends StatefulWidget {
     this.onClearCache,
     this.onTestConnection,
     this.availableProviders = const <({String id, String name})>[],
+    this.verificationBrowserMode = 'in_app_first',
     this.enabled = true,
   });
 
@@ -90,6 +85,7 @@ class SmartShuffleSettingsView extends StatefulWidget {
   final Future<SmartShuffleKeyTestResult> Function(SmartShuffleConfig config)?
   onTestConnection;
   final List<({String id, String name})> availableProviders;
+  final String verificationBrowserMode;
   final bool enabled;
 
   @override
@@ -169,11 +165,8 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
     super.dispose();
   }
 
-  List<String> _presetsFor(AiProviderType provider) => switch (provider) {
-    AiProviderType.gemini => smartShuffleGeminiModels,
-    AiProviderType.groq => smartShuffleGroqModels,
-    AiProviderType.none || AiProviderType.openaiCompatible => const <String>[],
-  };
+  List<String> _presetsFor(AiProviderType provider) =>
+      ByokAiCurator.presetModelsFor(provider);
 
   bool _shouldShowCustomModelField(SmartShuffleConfig config) {
     if (config.aiProvider == AiProviderType.openaiCompatible) return true;
@@ -320,12 +313,33 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
     final showCustomModel =
         provider == AiProviderType.openaiCompatible || _customModelSelected;
 
-    final visibleBlockedExts = MornyeTrackResolver
-        .instance
-        .verificationBlockedExtensions
-        .where((id) => !config.ignoredVerificationExtensions.contains(id))
-        .toList(growable: false);
+    return ValueListenableBuilder<List<String>>(
+      valueListenable:
+          MornyeTrackResolver.instance.verificationBlockedNotifier,
+      builder: (context, blockedList, _) {
+        final visibleBlockedExts = blockedList
+            .where((id) => !config.ignoredVerificationExtensions.contains(id))
+            .toList(growable: false);
+        return _buildSettingsColumn(
+          context,
+          config: config,
+          provider: provider,
+          presets: presets,
+          showCustomModel: showCustomModel,
+          visibleBlockedExts: visibleBlockedExts,
+        );
+      },
+    );
+  }
 
+  Widget _buildSettingsColumn(
+    BuildContext context, {
+    required SmartShuffleConfig config,
+    required AiProviderType provider,
+    required List<String> presets,
+    required bool showCustomModel,
+    required List<String> visibleBlockedExts,
+  }) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -744,7 +758,7 @@ class _SmartShuffleSettingsViewState extends State<SmartShuffleSettingsView> {
                         ? () async {
                             final ok = await openVerificationAndAwaitGrant(
                               extId,
-                              browserMode: 'in_app_first',
+                              browserMode: widget.verificationBrowserMode,
                             );
                             if (ok) {
                               MornyeTrackResolver.instance
@@ -1223,15 +1237,16 @@ class _AdaptiveSettingsFieldRow extends StatelessWidget {
       return SettingsFormTitledRow(
         title: formTitle,
         enabled: enabled,
-        child: obscureText
+        child: suffix != null
             ? TextField(
                 key: fieldKey,
                 controller: controller,
                 enabled: enabled,
-                obscureText: true,
+                obscureText: obscureText,
                 autocorrect: false,
                 enableSuggestions: false,
                 enableIMEPersonalizedLearning: false,
+                keyboardType: keyboardType,
                 decoration: InputDecoration(
                   isDense: true,
                   hintText: hintText,
@@ -1759,6 +1774,7 @@ class SmartShuffleSettingsPage extends StatelessWidget {
     this.onClearCache,
     this.onTestConnection,
     this.availableProviders = const <({String id, String name})>[],
+    this.verificationBrowserMode = 'in_app_first',
   });
 
   final SmartShuffleConfig config;
@@ -1769,6 +1785,7 @@ class SmartShuffleSettingsPage extends StatelessWidget {
   final Future<SmartShuffleKeyTestResult> Function(SmartShuffleConfig config)?
   onTestConnection;
   final List<({String id, String name})> availableProviders;
+  final String verificationBrowserMode;
 
   @override
   Widget build(BuildContext context) {
@@ -1786,6 +1803,7 @@ class SmartShuffleSettingsPage extends StatelessWidget {
                 onClearCache: onClearCache,
                 onTestConnection: onTestConnection,
                 availableProviders: availableProviders,
+                verificationBrowserMode: verificationBrowserMode,
               ),
             ),
             SliverToBoxAdapter(

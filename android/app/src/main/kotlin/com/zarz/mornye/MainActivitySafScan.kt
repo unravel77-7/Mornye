@@ -129,6 +129,7 @@ internal fun MainActivity.loadExistingFilesFromSnapshot(snapshotPath: String): M
     )
 
 private const val SAF_SCAN_PAUSE_POLL_MS = 100L
+private const val MAX_SAF_SCAN_DIRS = 50_000
 
 /**
  * Holds a SAF scan at its checkpoint while paused, keeping its position in
@@ -222,6 +223,9 @@ internal fun MainActivity.scanSafTree(
             if (!visitedDirUris.add(dirUri)) {
                 continue
             }
+            if (visitedDirUris.size > MAX_SAF_SCAN_DIRS) {
+                throw IOException("SAF scan exceeded maximum folder limit")
+            }
 
             val listing = if (dir.uri == root.uri) {
                 Result.success(rootChildren)
@@ -250,6 +254,9 @@ internal fun MainActivity.scanSafTree(
                         val childUri = child.doc.uri.toString()
                         if (childUri == dirUri || visitedDirUris.contains(childUri)) {
                             continue
+                        }
+                        if (visitedDirUris.size + queue.size >= MAX_SAF_SCAN_DIRS) {
+                            throw IOException("SAF scan exceeded maximum folder limit")
                         }
                         queue.add(child.doc to childPath)
                     } else {
@@ -661,6 +668,9 @@ internal fun MainActivity.scanSafTreeIncremental(
             if (!visitedDirUris.add(dirUri)) {
                 continue
             }
+            if (visitedDirUris.size > MAX_SAF_SCAN_DIRS) {
+                throw IOException("SAF scan exceeded maximum folder limit")
+            }
 
             val listing = if (dir.uri == root.uri) {
                 Result.success(rootChildren)
@@ -696,6 +706,9 @@ internal fun MainActivity.scanSafTreeIncremental(
                         val childUri = child.doc.uri.toString()
                         if (childUri == dirUri || visitedDirUris.contains(childUri)) {
                             continue
+                        }
+                        if (visitedDirUris.size + queue.size >= MAX_SAF_SCAN_DIRS) {
+                            throw IOException("SAF scan exceeded maximum folder limit")
                         }
                         queue.add(child.doc to childPath)
                     } else {

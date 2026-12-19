@@ -248,6 +248,50 @@ fn track_url(provider: &Provider, track: &Value) -> String {
         .replace("{id}", id)
 }
 
+fn normalize_unicode_punct(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '\u{2018}' | '\u{2019}' | '\u{02bc}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+            '\u{3000}' => ' ',
+            '\u{ff08}' => '(',
+            '\u{ff09}' => ')',
+            '\u{ff1a}' => ':',
+            other => other,
+        })
+        .collect()
+}
+
+fn strip_parenthetical_notes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    for ch in normalize_unicode_punct(text).chars() {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn artist_matches(requested: &str, candidate_raw: &str) -> bool {
+    let candidate = normalize_loose_artist(&normalize_unicode_punct(candidate_raw));
+    if candidate.is_empty() {
+        return false;
+    }
+    if candidate.contains(requested) || requested.contains(&candidate) {
+        return true;
+    }
+    let req_stripped = normalize_loose_artist(&strip_parenthetical_notes(requested));
+    let cand_stripped = normalize_loose_artist(&strip_parenthetical_notes(candidate_raw));
+    !req_stripped.is_empty()
+        && !cand_stripped.is_empty()
+        && (cand_stripped.contains(&req_stripped) || req_stripped.contains(&cand_stripped))
+}
+
 /// The song of `request` among `tracks`: the same title, or the same title
 /// once both lose their version notes, by an artist the request names.
 fn select_track(
@@ -256,27 +300,27 @@ fn select_track(
     tracks: &[Value],
     mut result: ShareResult,
 ) -> ShareResult {
-    let title = normalize_title(&request.name);
-    let simple = simplify_track(&request.name);
-    let artists = normalize_loose_artist(&request.artists);
+    let req_name = normalize_unicode_punct(&request.name);
+    let title = normalize_title(&req_name);
+    let simple = simplify_track(&req_name);
+    let stripped = normalize_title(&strip_parenthetical_notes(&req_name));
+    let artists = normalize_loose_artist(&normalize_unicode_punct(&request.artists));
     let mut best = None;
     let mut best_score = 0;
     for track in tracks.iter().filter(|track| is_song(track)) {
         let name = text(track, "name");
-        let score = if !title.is_empty() && normalize_title(name) == title {
+        let name_norm = normalize_unicode_punct(name);
+        let score = if !title.is_empty() && normalize_title(&name_norm) == title {
             100
-        } else if !simple.is_empty() && simplify_track(name) == simple {
+        } else if !simple.is_empty() && simplify_track(&name_norm) == simple {
             70
+        } else if !stripped.is_empty() && normalize_title(&strip_parenthetical_notes(&name_norm)) == stripped {
+            50
         } else {
             continue;
         };
-        if !artists.is_empty() {
-            let candidate = normalize_loose_artist(text(track, "artists"));
-            if candidate.is_empty()
-                || !(candidate.contains(&artists) || artists.contains(&candidate))
-            {
-                continue;
-            }
+        if !artists.is_empty() && !artist_matches(&artists, text(track, "artists")) {
+            continue;
         }
         if score > best_score {
             best_score = score;

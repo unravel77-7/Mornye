@@ -409,7 +409,9 @@ pub(super) fn plan(
     Some(Transcode {
         codec,
         kbps,
-        offset_secs: time_offset.filter(|offset| offset.is_finite() && *offset > 0.0),
+        offset_secs: time_offset
+            .filter(|offset| offset.is_finite() && *offset > 0.0)
+            .map(|offset| offset.clamp(0.0, 86_400.0)),
     })
 }
 
@@ -463,10 +465,24 @@ pub(super) fn transcode_failed() -> Failure {
     Failure::new(super::code::GENERIC, "Transcoding failed").with_status(500)
 }
 
+/// Maximum concurrent live ffmpeg transcode processes.
+#[cfg(feature = "transcode")]
+const MAX_TRANSCODES: usize = 4;
+
+#[cfg(feature = "transcode")]
+fn transcode_semaphore() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    SEMAPHORE.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_TRANSCODES)))
+}
+
 /// Starts ffmpeg and answers once it produced its first bytes; `None` when
 /// it cannot start or fails before writing.
 #[cfg(feature = "transcode")]
 async fn transcode(ffmpeg: &Path, input: &Path, plan: &Transcode) -> Option<HttpResponse> {
+    let permit = std::sync::Arc::clone(transcode_semaphore())
+        .try_acquire_owned()
+        .ok()?;
     let mut child = Command::new(ffmpeg)
         .args(ffmpeg_args(input, plan, OsStr::new("pipe:1")))
         .stdin(Stdio::null())
@@ -484,6 +500,7 @@ async fn transcode(ffmpeg: &Path, input: &Path, plan: &Transcode) -> Option<Http
         first: Some(first),
         stream,
         _child: Mutex::new(child),
+        _permit: permit,
     };
     Response::builder()
         .status(200)
@@ -502,6 +519,7 @@ struct TranscodeStream {
     /// Only held for its drop; the mutex keeps the body `Sync` whatever the
     /// platform's `Child` is.
     _child: Mutex<Child>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 #[cfg(feature = "transcode")]

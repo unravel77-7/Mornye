@@ -480,13 +480,17 @@ private fun Context.safSidecarName(audioUri: Uri, extension: String): String? {
  */
 internal fun Context.writeSafSidecar(audioUri: Uri, content: String, extension: String): Boolean {
     if (content.isBlank()) return false
+    var target: DocumentFile? = null
+    var createdNew = false
     try {
         val parent = safParentDir(audioUri) ?: run {
             android.util.Log.w("Mornye", "Sidecar: no SAF parent dir")
             return false
         }
         val name = safSidecarName(audioUri, extension) ?: return false
-        val target = SafDownloadHandler.createOrReuseDocumentFile(
+        val existing = findSafChild(this, parent, name)
+        createdNew = existing == null
+        val doc = SafDownloadHandler.createOrReuseDocumentFile(
             this,
             parent,
             "application/octet-stream",
@@ -495,13 +499,29 @@ internal fun Context.writeSafSidecar(audioUri: Uri, content: String, extension: 
             android.util.Log.w("Mornye", "Sidecar: failed to create $name")
             return false
         }
+        target = doc
+        val sameDocument = try {
+            DocumentsContract.getDocumentId(doc.uri) == DocumentsContract.getDocumentId(audioUri)
+        } catch (_: Exception) {
+            doc.uri == audioUri
+        }
+        if (sameDocument) {
+            android.util.Log.w("Mornye", "Sidecar: refusing to overwrite audio document")
+            return false
+        }
 
-        contentResolver.openOutputStream(target.uri, "wt")?.use { output ->
-            output.write(content.toByteArray(Charsets.UTF_8))
-        } ?: return false
+        val output = contentResolver.openOutputStream(doc.uri, "wt")
+            ?: run {
+                if (createdNew) runCatching { doc.delete() }
+                return false
+            }
+        output.use { stream ->
+            stream.write(content.toByteArray(Charsets.UTF_8))
+        }
         android.util.Log.d("Mornye", "Sidecar written: $name")
         return true
     } catch (e: Exception) {
+        if (createdNew) target?.let { runCatching { it.delete() } }
         android.util.Log.w("Mornye", "Sidecar write failed: ${e.message}")
         return false
     }
@@ -522,7 +542,17 @@ internal fun Context.readSafSidecar(
         val sidecar = findSafChild(this, parent, name)?.takeIf { it.isFile } ?: return null
         if (sidecar.length() > maxBytes) return null
         contentResolver.openInputStream(sidecar.uri)?.use { input ->
-            input.readBytes().toString(Charsets.UTF_8)
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes.toLong()) return null
+                output.write(buffer, 0, read)
+            }
+            output.toByteArray().toString(Charsets.UTF_8)
         }
     } catch (e: Exception) {
         android.util.Log.w("Mornye", "Sidecar read failed: ${e.message}")
@@ -608,10 +638,12 @@ internal fun Context.readSafText(uri: Uri, maxBytes: Int = 8 * 1024 * 1024): Str
         contentResolver.openInputStream(uri)?.use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(64 * 1024)
+            var total = 0L
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) break
-                if (output.size() + read > maxBytes) return null
+                total += read
+                if (total > maxBytes.toLong()) return null
                 output.write(buffer, 0, read)
             }
             output.toByteArray().toString(Charsets.UTF_8)
@@ -737,7 +769,7 @@ internal fun Context.runPostProcessingSafV2(
             return@withOwnedTemporaryMediaFile response
         }
 
-        val newPath = respObj.optString("new_file_path", "")
+        val newPath = respObj.optString("new_file_path", "").trim()
         val outputPath = if (newPath.isNotBlank()) newPath else tempInput
         val outputFile = File(outputPath)
         if (!outputFile.exists()) {
@@ -746,14 +778,19 @@ internal fun Context.runPostProcessingSafV2(
             return@withOwnedTemporaryMediaFile respObj.toString()
         }
 
-        val newName = outputFile.name
-        if (!newName.isNullOrBlank() && doc.name != null && doc.name != newName) {
-            try {
-                doc.renameTo(newName)
-            } catch (_: Exception) {}
+        var targetUri = uri
+        if (newPath.isNotBlank()) {
+            val newName = outputFile.name
+            if (newName.isNotBlank() && doc.name != null && doc.name != newName) {
+                try {
+                    if (doc.renameTo(newName)) {
+                        targetUri = doc.uri
+                    }
+                } catch (_: Exception) {}
+            }
         }
 
-        val writeOk = writeUriFromPath(uri, outputFile.absolutePath)
+        val writeOk = writeUriFromPath(targetUri, outputFile.absolutePath)
         if (!writeOk) {
             respObj.put("success", false)
             respObj.put("error", "failed to write postProcess output to SAF")
@@ -766,8 +803,8 @@ internal fun Context.runPostProcessingSafV2(
             }
         } catch (_: Exception) {}
 
-        respObj.put("new_file_path", uri.toString())
-        respObj.put("file_path", uri.toString())
+        respObj.put("new_file_path", targetUri.toString())
+        respObj.put("file_path", targetUri.toString())
         respObj.toString()
     }
 }

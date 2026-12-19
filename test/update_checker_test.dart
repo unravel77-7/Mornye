@@ -28,7 +28,7 @@ Map<String, Object?> release(String version) => {
       {
         'name': 'Mornye-v$version-$abi.apk',
         'browser_download_url':
-            'https://example.test/Mornye-v$version-$abi.apk',
+            'https://github.com/mornyeapp/Mornye/releases/download/v$version/Mornye-v$version-$abi.apk',
         'digest': 'sha256:${List.filled(64, 'a').join()}',
       },
   ],
@@ -114,7 +114,7 @@ void main() {
           {
             'name': 'Mornye-5.2.1-$abi.apk',
             'browser_download_url':
-                'https://example.test/Mornye-5.2.1-$abi.apk',
+                'https://github.com/mornyeapp/Mornye/releases/download/v5.2.1/Mornye-5.2.1-$abi.apk',
             'digest': 'sha256:${List.filled(64, 'a').join()}',
           },
       ];
@@ -129,7 +129,7 @@ void main() {
     final update = await checker.checkForUpdate();
     expect(
       update?.apkDownloadUrl,
-      'https://example.test/Mornye-5.2.1-arm64.apk',
+      'https://github.com/mornyeapp/Mornye/releases/download/v5.2.1/Mornye-5.2.1-arm64.apk',
     );
     expect(update?.apkSha256, List.filled(64, 'a').join());
   });
@@ -421,7 +421,8 @@ void main() {
                   updateInfo: UpdateInfo(
                     version: '5.3.0',
                     changelog: '- Desktop builds',
-                    downloadUrl: 'https://example.test/releases/v5.3.0',
+                    downloadUrl:
+                        'https://github.com/mornyeapp/Mornye/releases/tag/v5.3.0',
                     installKind: UpdateInstallKind.releasePage,
                   ),
                   onDisableUpdates: () {},
@@ -487,7 +488,8 @@ void main() {
                         '<details>\n<summary>All changes</summary>\n\n'
                         '### New Features\n\n- **scope**: A commit subject\n\n'
                         '</details>\n\n---\n\n### Downloads\n',
-                    downloadUrl: 'https://example.test/releases/v5.5.0',
+                    downloadUrl:
+                        'https://github.com/mornyeapp/Mornye/releases/tag/v5.5.0',
                     installKind: UpdateInstallKind.releasePage,
                   ),
                   onDisableUpdates: () {},

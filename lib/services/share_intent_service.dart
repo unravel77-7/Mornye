@@ -6,11 +6,92 @@ import 'package:mornye/services/audio_file_open_service.dart';
 
 final _log = AppLogger('ShareIntent');
 
+/// Parsed representation of a `mornye://track?...` or `mornye://album?...`
+/// deep link created when sharing items from Mornye.
+class MornyeShareLink {
+  const MornyeShareLink({
+    required this.kind,
+    required this.title,
+    this.artist = '',
+    this.album,
+    this.isrc,
+  });
+
+  final String kind;
+  final String title;
+  final String artist;
+  final String? album;
+  final String? isrc;
+
+  String get searchQuery {
+    final parts = [title.trim(), artist.trim()].where((p) => p.isNotEmpty);
+    final combined = parts.join(' ');
+    if (combined.isNotEmpty) return combined;
+    return isrc?.trim() ?? '';
+  }
+
+  Uri toUri() {
+    final params = <String, String>{};
+    if (title.trim().isNotEmpty) params['title'] = title.trim();
+    if (artist.trim().isNotEmpty) params['artist'] = artist.trim();
+    if (album != null && album!.trim().isNotEmpty) {
+      params['album'] = album!.trim();
+    }
+    if (isrc != null && isrc!.trim().isNotEmpty) params['isrc'] = isrc!.trim();
+    return Uri(
+      scheme: 'mornye',
+      host: kind == 'album' ? 'album' : 'track',
+      queryParameters: params.isEmpty ? null : params,
+    );
+  }
+
+  static String buildUrl({
+    required String title,
+    String artist = '',
+    String? album,
+    String? isrc,
+    bool isAlbum = false,
+  }) => MornyeShareLink(
+    kind: isAlbum ? 'album' : 'track',
+    title: title,
+    artist: artist,
+    album: album,
+    isrc: isrc,
+  ).toUri().toString();
+
+  static bool isShareLink(Uri uri) {
+    if (uri.scheme.toLowerCase() != 'mornye') return false;
+    final host = uri.host.toLowerCase();
+    return host == 'track' || host == 'album';
+  }
+
+  static MornyeShareLink? tryParse(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || !isShareLink(uri)) return null;
+    final title = uri.queryParameters['title']?.trim() ?? '';
+    final artist = uri.queryParameters['artist']?.trim() ?? '';
+    final album = uri.queryParameters['album']?.trim();
+    final isrc = uri.queryParameters['isrc']?.trim();
+    if (title.isEmpty && (isrc == null || isrc.isEmpty)) return null;
+    return MornyeShareLink(
+      kind: uri.host.toLowerCase() == 'album' ? 'album' : 'track',
+      title: title,
+      artist: artist,
+      album: album != null && album.isNotEmpty ? album : null,
+      isrc: isrc != null && isrc.isNotEmpty ? isrc : null,
+    );
+  }
+}
+
 class ShareIntentService {
   static final ShareIntentService _instance = ShareIntentService._internal();
   factory ShareIntentService() => _instance;
   ShareIntentService._internal();
 
+  static final RegExp _mornyeSharePattern = RegExp(
+    "mornye://(?:track|album)[^\\s<>\\\"']*",
+    caseSensitive: false,
+  );
   static final RegExp _spotifyUriPattern = RegExp(
     r'spotify:(?:(?:track|album|playlist|artist):[a-zA-Z0-9]+|'
     r'(?:show|episode):[a-zA-Z0-9]{22}\b)',
@@ -93,6 +174,17 @@ class ShareIntentService {
 
   String? _extractMusicUrl(String text) {
     if (text.isEmpty) return null;
+
+    final mornyeMatch = _mornyeSharePattern.firstMatch(text);
+    if (mornyeMatch != null) {
+      final raw = mornyeMatch.group(0)?.replaceFirst(
+        RegExp(r'[.,;:!?)\]}]+$'),
+        '',
+      );
+      if (raw != null && MornyeShareLink.tryParse(raw) != null) {
+        return raw;
+      }
+    }
 
     final uriMatch = _spotifyUriPattern.firstMatch(text);
     if (uriMatch != null) {

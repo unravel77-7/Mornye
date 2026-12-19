@@ -145,12 +145,15 @@ class NetworkSmbClient {
     required String password,
     required String domain,
     required Duration timeout,
+    bool encrypt = false,
   }) => Smb2Pool.listSharesOn(
     host: target.hasPort ? target.authority : target.host,
     user: username,
     password: password,
     domain: domain,
     timeout: timeout,
+    seal: encrypt,
+    version: encrypt ? Smb2Version.any3 : Smb2Version.any,
   );
 
   Future<Smb2Stat> stat() => _call(() => _share.stat(path));

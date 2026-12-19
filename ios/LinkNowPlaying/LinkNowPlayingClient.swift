@@ -70,8 +70,9 @@ final class LinkNowPlayingClient: Sendable {
             }
             return try Data(contentsOf: url)
         }
-        guard url.scheme == "https" else { throw LinkNowPlayingError.invalidResponse }
-        let sameOrigin = url.host == connection.address.host && url.port == connection.address.port
+        guard url.scheme?.lowercased() == "https" else { throw LinkNowPlayingError.invalidResponse }
+        let sameOrigin = url.host?.lowercased() == connection.address.host?.lowercased() &&
+            (url.port ?? 443) == (connection.address.port ?? 443)
         var source = url
         // The desktop's Subsonic routes take the key as `apiKey`, which the
         // app strips from the shared URL; only `/mornye/v1` reads Bearer.
@@ -81,8 +82,19 @@ final class LinkNowPlayingClient: Sendable {
             source = components.url ?? url
         }
         var request = URLRequest(url: source, timeoutInterval: 8)
-        if sameOrigin { request.setValue("Bearer \(connection.apiKey)", forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await (sameOrigin ? session : URLSession.shared).data(for: request)
+        let data: Data
+        let response: URLResponse
+        if sameOrigin {
+            request.setValue("Bearer \(connection.apiKey)", forHTTPHeaderField: "Authorization")
+            (data, response) = try await session.data(for: request)
+        } else {
+            let externalConfig = URLSessionConfiguration.ephemeral
+            externalConfig.timeoutIntervalForRequest = 8
+            externalConfig.timeoutIntervalForResource = 10
+            let externalSession = URLSession(configuration: externalConfig, delegate: NoRedirectDelegate(), delegateQueue: nil)
+            defer { externalSession.invalidateAndCancel() }
+            (data, response) = try await externalSession.data(for: request)
+        }
         guard let response = response as? HTTPURLResponse else { throw LinkNowPlayingError.invalidResponse }
         guard response.statusCode == 200 else { throw LinkNowPlayingError.status(response.statusCode) }
         guard data.count <= 16 * 1024 * 1024 else { throw LinkNowPlayingError.invalidResponse }
@@ -99,7 +111,7 @@ private final class LinkNowPlayingPin: NSObject, URLSessionDelegate, URLSessionT
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let space = challenge.protectionSpace
         guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              space.host == connection.address.host,
+              space.host.lowercased() == connection.address.host?.lowercased(),
               space.port == (connection.address.port ?? 443),
               let trust = space.serverTrust else {
             completionHandler(.cancelAuthenticationChallenge, nil)
@@ -123,6 +135,14 @@ private final class LinkNowPlayingPin: NSObject, URLSessionDelegate, URLSessionT
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {

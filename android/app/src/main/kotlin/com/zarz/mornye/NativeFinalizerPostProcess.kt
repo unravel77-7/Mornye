@@ -41,8 +41,14 @@ internal fun NativeDownloadFinalizer.runPostProcessing(
             val response = JSONObject(createCoreBackend(context).runPostProcessing(inputObj.toString(), metadata.toString()))
             checkCancelled(shouldCancel)
             if (!response.optBoolean("success", false)) return
-            val newPath = response.optString("new_file_path", "")
-            val outputPath = newPath.ifBlank { tempInput }
+            val newPath = response.optString("new_file_path", "").trim()
+            val outputPath = if (newPath.isBlank()) {
+                tempInput
+            } else if (isAllowedPostProcessPath(context, newPath, tempInput)) {
+                newPath
+            } else {
+                return
+            }
             val outputFile = File(outputPath)
             if (!outputFile.exists()) return
             val outputName = if (newPath.isBlank()) state.fileName else outputFile.name
@@ -73,8 +79,9 @@ internal fun NativeDownloadFinalizer.runPostProcessing(
     val response = JSONObject(createCoreBackend(context).runPostProcessing(inputObj.toString(), metadata.toString()))
     checkCancelled(shouldCancel)
     if (response.optBoolean("success", false)) {
-        val newPath = response.optString("new_file_path", "")
+        val newPath = response.optString("new_file_path", "").trim()
         if (newPath.isNotBlank() && newPath != state.filePath) {
+            if (!isAllowedPostProcessPath(context, newPath, state.filePath)) return
             if (isDeferredSafPublish(input)) {
                 val output = File(newPath)
                 check(output.isFile && output.length() > 0L) {
@@ -87,5 +94,27 @@ internal fun NativeDownloadFinalizer.runPostProcessing(
             state.filePath = newPath
             state.fileName = File(newPath).name
         }
+    }
+}
+
+private fun isAllowedPostProcessPath(context: Context, candidatePath: String, currentPath: String): Boolean {
+    return try {
+        val candidate = File(candidatePath)
+        if (!candidate.exists() || !candidate.isFile) return false
+        val canonicalCandidate = candidate.canonicalPath
+        val absoluteCandidate = candidate.absolutePath
+        // Reject symlinks whose canonical target differs from the given path.
+        if (canonicalCandidate != File(absoluteCandidate).normalize().path) return false
+        val allowedRoots = mutableListOf(
+            File(context.filesDir, "native-media-work").canonicalPath.trimEnd(File.separatorChar) + File.separator,
+            File(context.cacheDir, "native-media-work").canonicalPath.trimEnd(File.separatorChar) + File.separator,
+            context.cacheDir.canonicalPath.trimEnd(File.separatorChar) + File.separator,
+        )
+        File(currentPath).parentFile?.let { parent ->
+            allowedRoots.add(parent.canonicalPath.trimEnd(File.separatorChar) + File.separator)
+        }
+        allowedRoots.any { canonicalCandidate.startsWith(it) }
+    } catch (_: Exception) {
+        false
     }
 }

@@ -85,8 +85,25 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     List<SmartShuffleCandidate> recentSkipped = const <SmartShuffleCandidate>[],
   }) async {
     if (count <= 0) return const <SmartShuffleCandidate>[];
+    final sortedSuppressed = sessionSuppressedArtists.toList()..sort();
+    final sortedBlocked = config.blockedArtists.toList()..sort();
+    final sortedPrefs = config.customSeedPreferences.toList()..sort();
+    final recentTailKeys = (recentHistory.length > 3
+            ? recentHistory.sublist(recentHistory.length - 3)
+            : recentHistory)
+        .map((e) => e.trackKey)
+        .join(',');
+    final upcomingKeys = upcomingQueue.map((e) => e.trackKey).join(',');
+    final skippedKeys = recentSkipped.map((e) => e.trackKey).join(',');
     final dedupKey =
-        '${currentTrack?.trackKey ?? ''}|$vibeSteering|${config.discoveryLevel.toStringAsFixed(2)}|${config.aiProvider.name}|${sessionSuppressedArtists.length}|${config.prioritizeLovedTracks}|${config.blockedArtists.length}';
+        '${currentTrack?.trackKey ?? ''}|$count|$vibeSteering|'
+        '${config.discoveryLevel.toStringAsFixed(2)}|'
+        '${config.allowRemoteDiscovery}|${config.aiProvider.name}|'
+        '${config.aiModel}|${config.aiBaseUrl}|${config.hasActiveApiKey}|'
+        '${config.prioritizeLovedTracks}|'
+        'sup:${sortedSuppressed.join(",")}|blk:${sortedBlocked.join(",")}|'
+        'pref:${sortedPrefs.join(",")}|rec:$recentTailKeys|'
+        'up:$upcomingKeys|sk:$skippedKeys';
     final existing = _inFlightPicks[dedupKey];
     if (existing != null) return existing;
 
@@ -215,9 +232,12 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
                 artist: '',
               )
             : currentTrack;
+        final recentTail = recentHistory.length > 2
+            ? recentHistory.sublist(recentHistory.length - 2)
+            : recentHistory;
         final seeds = <SmartShuffleCandidate>[
           effectiveSeed,
-          ...recentHistory.take(2),
+          ...recentTail,
         ];
         poolFutures.add(
           _safeFetch(
@@ -418,6 +438,11 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     );
     final isOpeningRun = recentHistory.length < 4;
 
+    final effectiveConfig = vibeSteering == 'moreLikeThis'
+        ? config.copyWith(discoveryLevel: 0.15)
+        : vibeSteering == 'newArtists'
+        ? config.copyWith(discoveryLevel: 1.0)
+        : config;
     var scored = <SmartShuffleCandidate>[];
     for (final entry in merged.values) {
       final candidate = entry.candidate;
@@ -439,7 +464,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         candidate,
         currentTrack: currentTrack,
         recentHistory: recentHistory,
-        discoveryLevel: config.discoveryLevel,
+        discoveryLevel: effectiveConfig.discoveryLevel,
         anchorArtistKey: anchorArtistKey,
         passesSanity: sanity >= 0,
         isOpeningRun: isOpeningRun,
@@ -462,11 +487,11 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       final popularityBias = _popularityAndAntiFillerBias(
         candidate,
         currentTrack: currentTrack,
-        discoveryLevel: config.discoveryLevel,
+        discoveryLevel: effectiveConfig.discoveryLevel,
       );
       var personalMatchBoost = 0.0;
       if (sanity >= 0) {
-        if (config.prioritizeLovedTracks &&
+        if (effectiveConfig.prioritizeLovedTracks &&
             _tasteProfiler.isLovedTrack(candidate)) {
           personalMatchBoost += 0.36;
         }
@@ -497,7 +522,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       // Session context dominates (~85%); all-time history is a ~15% tie-breaker.
       final sessionScore =
           (entry.graphScore * 0.55 + sessionResonance * 0.45) * 0.85;
-      final historyTieBreaker = tasteScore.clamp(0.0, 1.0) * 0.15;
+      final historyTieBreaker = tasteScore.clamp(-1.0, 1.0) * 0.15;
       final composite =
           sessionScore +
           historyTieBreaker +
@@ -520,7 +545,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     scored.sort((a, b) => b.score.compareTo(a.score));
 
     // Optional BYOK AI primary vibe generator & reranker with live web grounding.
-    if (config.aiProvider != AiProviderType.none) {
+    if (effectiveConfig.aiProvider != AiProviderType.none) {
       final extensionSamples = <String>[
         for (final c in scored)
           if (c.origin == CandidateOrigin.extension &&
@@ -534,7 +559,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         if (extensionSamples.isNotEmpty) 'extensionRelated': extensionSamples,
       };
       final todayVibe = _tasteProfiler.todayVibeTracks(limit: 6, at: now);
-      final lovedTracks = config.prioritizeLovedTracks
+      final lovedTracks = effectiveConfig.prioritizeLovedTracks
           ? _tasteProfiler.getTopTracks(limit: 10)
           : const <String>[];
       final effectiveTasteProfile = customBlockedArtists.isEmpty
@@ -545,7 +570,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
               recentTracks: tasteProfile.recentTracks,
               skippedArtists: <String>{
                 ...tasteProfile.skippedArtists,
-                ...config.blockedArtists,
+                ...effectiveConfig.blockedArtists,
               }.toList(growable: false),
               totalPlays: tasteProfile.totalPlays,
               totalListeningMs: tasteProfile.totalListeningMs,
@@ -556,7 +581,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         currentTrack: currentTrack,
         candidates: scored,
         tasteProfile: effectiveTasteProfile,
-        config: config,
+        config: effectiveConfig,
         timeOfDay: _tasteProfiler.currentTimeBucket(now),
         recentHistory: recentHistory,
         count: count.clamp(12, 18),
@@ -569,7 +594,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         webContext: webContext,
         todayVibe: todayVibe,
         lovedTracks: lovedTracks,
-        customPreferences: config.customSeedPreferences,
+        customPreferences: effectiveConfig.customSeedPreferences,
         recentSkipped: [
           for (final skipped in recentSkipped.take(5))
             '${skipped.title} - ${skipped.artist}',
@@ -579,31 +604,41 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         hydrated,
         excludedTrackKeys: excludedTrackKeys,
         excludedSongKeys: excludedSongKeys,
+        customBlockedArtists: customBlockedArtists,
+        allowRemoteGrounding: effectiveConfig.allowRemoteDiscovery,
         resolver: resolver,
       );
-      for (var i = 0; i < scored.length; i++) {
-        final c = scored[i];
-        if (c.extra['aiSuggested'] != true) continue;
-        final sanity = _sessionSanityAdjustment(
-          c,
-          currentTrack: currentTrack,
-          recentHistory: recentHistory,
-          seedBpm: seedBpm,
-          isSoundtrackSeed: isSoundtrackSeed,
-          sessionCultures: sessionCultures,
-        );
-        if (sanity < 0) {
-          scored[i] = c.copyWith(score: c.score + sanity);
+      final reFiltered = <SmartShuffleCandidate>[];
+      for (var c in scored) {
+        if (c.extra['aiSuggested'] == true) {
+          final sanity = _sessionSanityAdjustment(
+            c,
+            currentTrack: currentTrack,
+            recentHistory: recentHistory,
+            seedBpm: seedBpm,
+            isSoundtrackSeed: isSoundtrackSeed,
+            sessionCultures: sessionCultures,
+          );
+          if (sanity < 0) {
+            c = c.copyWith(score: c.score + sanity);
+          }
+          final vibeAdjust = _vibeSteeringAdjustment(
+            c,
+            vibeSteering: vibeSteering,
+            currentTrack: currentTrack,
+            recentHistory: recentHistory,
+            tasteProfile: tasteProfile,
+          );
+          if (vibeAdjust < -5.0) continue;
+          if (vibeAdjust != 0.0) {
+            c = c.copyWith(score: c.score + vibeAdjust);
+          }
         }
+        reFiltered.add(c);
       }
-      scored.sort((a, b) => b.score.compareTo(a.score));
+      scored = reFiltered..sort((a, b) => b.score.compareTo(a.score));
     }
 
-    final effectiveConfig = vibeSteering == 'moreLikeThis'
-        ? config.copyWith(discoveryLevel: 0.15)
-        : vibeSteering == 'newArtists'
-        ? config.copyWith(discoveryLevel: 1.0)
-        : config;
     final dilution = _applyDilutionAndCooldown(
       scored,
       count: count,
@@ -616,7 +651,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     );
     SmartShuffleDebugLog.instance.log(
       'Brain',
-      'Session="${currentTrack?.title ?? "cold"}" (${config.discoveryLabel}) '
+      'Session="${currentTrack?.title ?? "cold"}" (${effectiveConfig.discoveryLabel}) '
           '-> ${dilution.tracks.length} tracks '
           '[core=${dilution.core}, fresh=${dilution.fresh}, '
           'drift=${dilution.drift}, cooldownSkips=${dilution.cooldownSkips}]',
@@ -657,35 +692,56 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     int tracksPerPlaylist = 15,
   }) async {
     await _tasteProfiler.initialize();
+    final now = _now();
     final tasteProfile = await _tasteProfiler.buildSummary(
       maxRecentTracks: 30,
       lookbackDays: 30,
     );
+    final customBlockedArtists = <String>{
+      for (final raw in config.blockedArtists)
+        if (normalizeLookupText(raw) case final key when key.isNotEmpty) key,
+    };
+    final allBlockedArtists = <String>{
+      ..._tasteProfiler.blacklistedArtists,
+      ...customBlockedArtists,
+    };
     final seedPool = await _gatherSeedPool(
       prompt: prompt,
       tasteProfile: tasteProfile,
       config: config,
+      customBlockedArtists: customBlockedArtists,
     );
+    final lovedTracks = config.prioritizeLovedTracks
+        ? _tasteProfiler.getTopTracks(limit: 10)
+        : const <String>[];
+    final todayVibe = _tasteProfiler.todayVibeTracks(limit: 6, at: now);
 
     final playlists = await _aiCurator.generateSmartPlaylists(
       tasteProfile: tasteProfile,
       seedCandidates: seedPool,
       config: config,
       prompt: prompt,
-      timeOfDay: _tasteProfiler.currentTimeBucket(_now()),
+      timeOfDay: _tasteProfiler.currentTimeBucket(now),
       playlistCount: playlistCount,
       tracksPerPlaylist: tracksPerPlaylist,
-      blockedArtists: _tasteProfiler.blacklistedArtists,
+      blockedArtists: allBlockedArtists,
       blockedSongKeys: _tasteProfiler.blacklistedTracks,
+      lovedTracks: lovedTracks,
+      customPreferences: config.customSeedPreferences,
+      todayVibe: todayVibe,
     );
 
-    return _resolveOwnedTracksInPlaylists(playlists);
+    return _resolveOwnedTracksInPlaylists(
+      playlists,
+      customBlockedArtists: customBlockedArtists,
+    );
   }
 
   Future<List<SmartShuffleCandidate>> _gatherSeedPool({
     required String prompt,
     required TasteProfileSummary tasteProfile,
     required SmartShuffleConfig config,
+    Set<String> customBlockedArtists = const <String>{},
   }) async {
     final futures = <Future<List<SmartShuffleCandidate>>>[];
     final cleanPrompt = prompt.trim();
@@ -747,6 +803,9 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
           continue;
         }
         if (_tasteProfiler.isBlacklisted(candidate)) continue;
+        if (_isCustomArtistBlocked(candidate.artist, customBlockedArtists)) {
+          continue;
+        }
         final key = _songKey(candidate.artist, candidate.title);
         if (key == '|') continue;
         final existing = merged[key];
@@ -778,11 +837,14 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     List<SmartShuffleCandidate> candidates, {
     required Set<String> excludedTrackKeys,
     required Set<String> excludedSongKeys,
+    required Set<String> customBlockedArtists,
+    required bool allowRemoteGrounding,
     required MornyeTrackResolverBridge? resolver,
   }) async {
     final out = <SmartShuffleCandidate>[];
     final seen = <String>{};
     var localLookups = 0;
+    var remoteLookups = 0;
 
     for (var item in candidates) {
       if (item.title.trim().isEmpty || item.artist.trim().isEmpty) continue;
@@ -794,6 +856,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         continue;
       }
       if (_tasteProfiler.isBlacklisted(item)) continue;
+      if (_isCustomArtistBlocked(item.artist, customBlockedArtists)) continue;
 
       if (item.source.isEmpty &&
           item.extra['aiSuggested'] == true &&
@@ -802,17 +865,58 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         localLookups++;
         item = await _matchLocalIfOwned(item, resolver);
       }
+      if (item.source.isEmpty &&
+          item.extra['aiSuggested'] == true &&
+          allowRemoteGrounding &&
+          remoteLookups < 6) {
+        remoteLookups++;
+        final hits = await _safeFetch(
+          () => _graphSource.searchTracks(
+            '${item.title} ${item.artist}',
+            limit: 3,
+          ),
+        );
+        SmartShuffleCandidate? match;
+        final targetNormTitle = normalizeLookupText(item.title);
+        for (final hit in hits) {
+          if (_songKey(hit.artist, hit.title) == key ||
+              (normalizeLookupText(hit.title) == targetNormTitle &&
+                  splitArtistTagValues(hit.artist).any(
+                    (a) => splitArtistTagValues(item.artist).any(
+                      (b) => normalizeLookupText(a) == normalizeLookupText(b),
+                    ),
+                  ))) {
+            match = hit;
+            break;
+          }
+        }
+        if (match != null) {
+          item = item.copyWith(
+            album: item.album.isNotEmpty ? item.album : match.album,
+            genre: item.genre ?? match.genre,
+            isrc: item.isrc ?? match.isrc,
+            durationMs: item.durationMs ?? match.durationMs,
+            coverUrl: item.coverUrl ?? match.coverUrl,
+            extra: <String, dynamic>{
+              ...match.extra,
+              ...item.extra,
+              'aiGrounded': true,
+            },
+          );
+        } else {
+          item = item.copyWith(score: item.score - 0.18);
+        }
+      }
       out.add(item);
     }
     return out;
   }
 
   Future<List<SmartPlaylist>> _resolveOwnedTracksInPlaylists(
-    List<SmartPlaylist> playlists,
-  ) async {
+    List<SmartPlaylist> playlists, {
+    Set<String> customBlockedArtists = const <String>{},
+  }) async {
     final resolver = _resolver;
-    if (resolver == null) return playlists;
-
     var localLookups = 0;
     final updated = <SmartPlaylist>[];
     for (final playlist in playlists) {
@@ -822,16 +926,31 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         final key = _songKey(track.artist, track.title);
         if (key == '|' || !seen.add(key)) continue;
         if (_tasteProfiler.isBlacklisted(track)) continue;
+        if (_isCustomArtistBlocked(track.artist, customBlockedArtists)) {
+          continue;
+        }
 
-        if (track.source.isEmpty && localLookups < 12) {
+        if (resolver != null && track.source.isEmpty && localLookups < 60) {
           localLookups++;
           track = await _matchLocalIfOwned(track, resolver);
         }
         resolvedTracks.add(track);
       }
-      updated.add(playlist.copyWith(tracks: resolvedTracks));
+      if (resolvedTracks.isNotEmpty) {
+        updated.add(playlist.copyWith(tracks: resolvedTracks));
+      }
     }
     return updated;
+  }
+
+  static bool _isCustomArtistBlocked(
+    String artist,
+    Set<String> customBlockedArtists,
+  ) {
+    if (customBlockedArtists.isEmpty) return false;
+    return splitArtistTagValues(artist).any(
+      (a) => customBlockedArtists.contains(normalizeLookupText(a)),
+    );
   }
 
   Future<SmartShuffleCandidate> _matchLocalIfOwned(
@@ -885,7 +1004,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         '${candidate.title} ${candidate.album} ${candidate.genre ?? ''}'
             .toLowerCase();
     if (!isSeedAmbientOrScore) {
-      if (_fillerWords.any(candText.contains)) {
+      if (_fillerWords.any((w) => _containsKeyword(candText, w))) {
         bias -= 0.26 * scale;
       }
       final candDuration = candidate.durationMs;
@@ -897,7 +1016,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         bias -= 0.24 * scale;
       }
     } else {
-      if (_seedAmbientOrScoreWords.any(candText.contains) &&
+      if (_seedAmbientOrScoreWords.any((w) => _containsKeyword(candText, w)) &&
           (candidate.extra['coOccurrenceSource'] == 'album' ||
               candidate.extra['coOccurrenceSource'] == 'playlist' ||
               candidate.extra['aiSuggested'] == true)) {
@@ -918,11 +1037,37 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     return bias;
   }
 
+  static bool _containsKeyword(String text, String keyword) {
+    if (keyword.isEmpty) return false;
+    final trimmed = keyword.trim();
+    if (_boundaryWordSet.contains(trimmed)) {
+      return RegExp(
+        '\\b${RegExp.escape(trimmed)}\\b',
+        caseSensitive: false,
+      ).hasMatch(text);
+    }
+    return text.contains(keyword);
+  }
+
+  static const Set<String> _boundaryWordSet = <String>{
+    'ost',
+    'arc',
+    'hell',
+    'rage',
+    'punk',
+    'club',
+    'beast',
+    'rai',
+    'latin',
+    'episode',
+    'war',
+  };
+
   static const List<String> _fillerWords = <String>[
     'soundtrack',
     'original score',
     'motion picture',
-    ' ost',
+    'ost',
     'bgm',
     'instrumental version',
     'karaoke',
@@ -949,7 +1094,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     final seedText =
         '${currentTrack.title} ${currentTrack.album} ${currentTrack.genre ?? ''}'
             .toLowerCase();
-    return _seedAmbientOrScoreWords.any(seedText.contains);
+    return _seedAmbientOrScoreWords.any((w) => _containsKeyword(seedText, w));
   }
 
   static double _vibeSteeringAdjustment(
@@ -967,11 +1112,19 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     switch (vibeSteering) {
       case 'newArtists':
         final knownArtists = <String>{
-          if (currentTrack != null) _primaryArtistKey(currentTrack.artist),
-          for (final h in recentHistory) _primaryArtistKey(h.artist),
+          if (currentTrack != null)
+            for (final a in splitArtistTagValues(currentTrack.artist))
+              normalizeLookupText(a),
+          for (final h in recentHistory)
+            for (final a in splitArtistTagValues(h.artist))
+              normalizeLookupText(a),
           for (final a in tasteProfile.topArtists) normalizeLookupText(a),
         }..remove('');
-        if (candArtist.isNotEmpty && knownArtists.contains(candArtist)) {
+        final candArtists = splitArtistTagValues(candidate.artist)
+            .map(normalizeLookupText)
+            .where((a) => a.isNotEmpty);
+        if (candArtists.any(knownArtists.contains) ||
+            (candArtist.isNotEmpty && knownArtists.contains(candArtist))) {
           return -10.0;
         }
         return 0.20;
@@ -1014,8 +1167,8 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         ];
         const calmWords = <String>['ambient', 'sleep', 'meditation', 'lullaby'];
         var adj = 0.0;
-        if (energyWords.any(candText.contains)) adj += 0.25;
-        if (calmWords.any(candText.contains)) adj -= 0.30;
+        if (energyWords.any((w) => _containsKeyword(candText, w))) adj += 0.25;
+        if (calmWords.any((w) => _containsKeyword(candText, w))) adj -= 0.30;
         return adj;
       case 'moreLikeThis':
         final currGenre = normalizeLookupText(currentTrack?.genre);
@@ -1128,12 +1281,13 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       'podcast',
       'interview',
       'audiobook',
-      'episode ',
+      'episode',
     ];
     final isSessionNonMusic = nonMusicKeywords.any(
-      (k) => sessionLower.contains(k),
+      (k) => _containsKeyword(sessionLower, k),
     );
-    if (!isSessionNonMusic && nonMusicKeywords.any(text.contains)) {
+    if (!isSessionNonMusic &&
+        nonMusicKeywords.any((k) => _containsKeyword(text, k))) {
       return -0.75;
     }
     var adjust = 0.0;
@@ -1201,7 +1355,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       'hell',
       'ping pong',
       'rage',
-      'war ',
+      'war',
       'march',
       'metal',
       'punk',
@@ -1212,7 +1366,6 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       'party',
       'rave',
       'beast',
-      'attack',
       'frenzy',
       'chaos',
       'epic',
@@ -1234,8 +1387,11 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     ];
     final isQuietOrSlowSeed =
         (seedBpm != null && seedBpm > 0 && seedBpm < 105) ||
-        quietSeedCueWords.any(sessionLower.contains) ||
-        (isSoundtrackSeed && !highEnergyActionWords.any(sessionLower.contains));
+        quietSeedCueWords.any((w) => _containsKeyword(sessionLower, w)) ||
+        (isSoundtrackSeed &&
+            !highEnergyActionWords.any(
+              (w) => _containsKeyword(sessionLower, w),
+            ));
     if (isQuietOrSlowSeed) {
       final candBpm = (candidate.extra['bpm'] as num?)?.round();
       if (candBpm != null && candBpm >= 128) {
@@ -1248,7 +1404,8 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
         adjust -= 0.45;
       }
       for (final word in highEnergyActionWords) {
-        if (text.contains(word) && !sessionLower.contains(word)) {
+        if (_containsKeyword(text, word) &&
+            !_containsKeyword(sessionLower, word)) {
           adjust -= 0.60;
           break;
         }
@@ -1330,7 +1487,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     if (lower.trim().isEmpty) return const <String>{};
     final matched = <String>{};
     for (final entry in _cultureKeywords.entries) {
-      if (entry.value.any(lower.contains)) {
+      if (entry.value.any((w) => _containsKeyword(lower, w))) {
         matched.add(entry.key);
       }
     }
@@ -1379,11 +1536,14 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     final seedIsVariant =
         currentTrack != null && _isVariantTitle(currentTrack.title);
     final seenSongs = <String>{};
+    final recentTail = recentHistory.length > 4
+        ? recentHistory.sublist(recentHistory.length - 4)
+        : recentHistory;
     final immediateBaseKeys = <String>{
       if (!seedIsVariant) ...[
         if (currentTrack != null)
           _baseSongKey(currentTrack.artist, currentTrack.title),
-        for (final h in recentHistory.take(4)) _baseSongKey(h.artist, h.title),
+        for (final h in recentTail) _baseSongKey(h.artist, h.title),
         for (final u in upcomingQueue) _baseSongKey(u.artist, u.title),
       ],
     }..remove('|');
@@ -1469,39 +1629,38 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     var pickedFresh = 0;
     var pickedDrift = 0;
 
-    // Allow strongly co-occurring same-artist hits or composer continuity to
-    // flow back-to-back naturally instead of hard-blocking artists by cooldown.
-    SmartShuffleCandidate? takeNext(List<SmartShuffleCandidate> pool) {
-      if (pool.isEmpty) return null;
-      return pool.removeAt(0);
-    }
+    var coreIdx = 0;
+    var freshIdx = 0;
+    var driftIdx = 0;
 
     while (picked.length < count) {
       SmartShuffleCandidate? next;
-      if (pickedCore < targetCore) {
-        next = takeNext(corePool);
-        if (next != null) pickedCore++;
+      if (pickedCore < targetCore && coreIdx < corePool.length) {
+        next = corePool[coreIdx++];
+        pickedCore++;
       }
-      if (next == null && pickedFresh < targetFresh) {
-        next = takeNext(freshPool);
-        if (next != null) pickedFresh++;
+      if (next == null &&
+          pickedFresh < targetFresh &&
+          freshIdx < freshPool.length) {
+        next = freshPool[freshIdx++];
+        pickedFresh++;
       }
-      if (next == null && pickedDrift < targetDrift) {
-        next = takeNext(driftPool);
-        if (next != null) pickedDrift++;
+      if (next == null &&
+          pickedDrift < targetDrift &&
+          driftIdx < driftPool.length) {
+        next = driftPool[driftIdx++];
+        pickedDrift++;
       }
       if (next == null) {
-        next = takeNext(corePool);
-        if (next != null) {
+        if (coreIdx < corePool.length) {
+          next = corePool[coreIdx++];
           pickedCore++;
-        } else {
-          next = takeNext(freshPool);
-          if (next != null) {
-            pickedFresh++;
-          } else {
-            next = takeNext(driftPool);
-            if (next != null) pickedDrift++;
-          }
+        } else if (freshIdx < freshPool.length) {
+          next = freshPool[freshIdx++];
+          pickedFresh++;
+        } else if (driftIdx < driftPool.length) {
+          next = driftPool[driftIdx++];
+          pickedDrift++;
         }
       }
       if (next == null) break;
@@ -1528,8 +1687,8 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
 
   static String _baseSongKey(String artist, String title) {
     final cleanedTitle = title
-        .replaceAll(RegExp(r'\s*[\(\[].*?[\)\]]'), ' ')
-        .replaceAll(RegExp(r'\s*-\s*[^-]*$'), ' ')
+        .replaceAll(RegExp(r'\s*(?:\([^)]*\)|\[[^\]]*\])'), ' ')
+        .replaceAll(RegExp(r'\s+-\s+[^-]+$'), ' ')
         .replaceAll(_variantTagPattern, ' ');
     return _songKey(artist, cleanedTitle);
   }
@@ -1545,8 +1704,9 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
     if (artists.isEmpty) return raw;
     if (artists.length == 1) return artists.first;
     var bestArtist = artists.first;
-    var bestAffinity = 0.0;
-    for (final artist in artists) {
+    var bestAffinity = _tasteProfiler.artistAffinity(artists.first, at: at);
+    for (var i = 1; i < artists.length; i++) {
+      final artist = artists[i];
       final affinity = _tasteProfiler.artistAffinity(artist, at: at);
       if (affinity > bestAffinity) {
         bestAffinity = affinity;
@@ -1610,6 +1770,19 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
       existing.graphScore,
       _extractGraphScore(incoming),
     );
+    final mergedExtra = <String, dynamic>{
+      ...secondary.extra,
+      ...preferred.extra,
+    };
+    final prefSources = preferred.extra['graphSources'];
+    final secSources = secondary.extra['graphSources'];
+    if (prefSources is List || secSources is List) {
+      mergedExtra['graphSources'] = <String>{
+        if (secSources is List) ...secSources.map((e) => e.toString()),
+        if (prefSources is List) ...prefSources.map((e) => e.toString()),
+      }.toList()
+        ..sort();
+    }
     return _ScoredEntry(
       candidate: preferred.copyWith(
         album: preferred.album.isNotEmpty ? preferred.album : secondary.album,
@@ -1621,6 +1794,7 @@ class SmartShuffleBrain implements SmartShuffleBrainInterface {
                 secondary.reason != null
             ? secondary.reason
             : (preferred.reason ?? secondary.reason),
+        extra: mergedExtra,
       ),
       graphScore: combinedGraph,
     );

@@ -63,10 +63,21 @@ if ($Only -in 'all', 'portable') {
             Pop-Location
         }
     } else {
-        $items = Get-ChildItem -LiteralPath $BundleDir | Where-Object {
-            $_.Extension -notin '.pdb', '.lib', '.exp', '.ilk'
+        $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mornye-win-zip-" + [System.Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force $stageDir | Out-Null
+        try {
+            Get-ChildItem -LiteralPath $BundleDir -Recurse -File | Where-Object {
+                $_.Extension -notin '.pdb', '.lib', '.exp', '.ilk'
+            } | ForEach-Object {
+                $rel = $_.FullName.Substring($BundleDir.Length).TrimStart('\', '/')
+                $dest = Join-Path $stageDir $rel
+                New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
+                Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
+            }
+            Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zip -CompressionLevel Optimal
+        } finally {
+            Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-        Compress-Archive -Path $items.FullName -DestinationPath $zip -CompressionLevel Optimal
     }
     Write-Host "Created $zip"
 }
@@ -77,11 +88,11 @@ if ($Only -in 'all', 'installer') {
     if ($isccCommand) {
         $iscc = $isccCommand.Source
     } else {
-        $candidates = @(
-            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
-            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
-        )
+        $pf86 = [System.Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+        $candidates = @()
+        if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe') }
+        if ($pf86) { $candidates += (Join-Path $pf86 'Inno Setup 6\ISCC.exe') }
+        if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe') }
         foreach ($candidate in $candidates) {
             if (Test-Path $candidate) {
                 $iscc = $candidate

@@ -155,7 +155,21 @@ impl Catalog {
             .max_age
             .map_or(STALE, Duration::from_secs)
             .min(STALE);
+        const MAX_KNOWN: usize = 512;
         let now = Instant::now();
+        if !self.known.contains_key(&udn) && self.known.len() >= MAX_KNOWN {
+            self.sweep();
+            if self.known.len() >= MAX_KNOWN
+                && let Some(oldest) = self
+                    .known
+                    .iter()
+                    .min_by_key(|(_, known)| known.seen)
+                    .map(|(udn, _)| udn.clone())
+                && self.known.remove(&oldest).is_some_and(|known| known.listed)
+            {
+                self.registry.remove(&id(&oldest));
+            }
+        }
         let known = self.known.entry(udn.clone()).or_insert_with(|| Known {
             location: location.clone(),
             seen: now,
@@ -208,15 +222,14 @@ impl Catalog {
     }
 }
 
-/// A description URL on the device that answered or on the LAN.
+/// A description URL must match the IP address of the device that answered.
 fn valid_location(location: &str, from: IpAddr) -> bool {
     let Ok(address) = Url::parse(location)
         .and_then(|url| http::address(&url).map_err(|_| url::ParseError::InvalidIpv4Address))
     else {
         return false;
     };
-    let ip = address.ip();
-    ip == from || matches!(ip, IpAddr::V4(v4) if v4.is_private() || v4.is_link_local())
+    address.ip() == from
 }
 
 async fn describe(udn: String, location: String) -> (String, String, Option<Device>) {

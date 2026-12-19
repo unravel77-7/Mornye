@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
 // Owns its file descriptor, decodes one FLAC block at a time, and never passes
@@ -15,6 +16,7 @@ class FlacPcmSource final {
         void operator()(FLAC__StreamDecoder *decoder) const;
     };
     std::unique_ptr<FLAC__StreamDecoder, DeleteDecoder> decoder;
+    std::mutex mutex;
     PcmBuffer<int32_t> block;
     size_t offset = 0;
     uint64_t position = 0;

@@ -3,6 +3,7 @@
 use super::{RecordStore, RuntimeHints, protocol};
 use crate::auth::{AuthRegistry, PendingAuthRequest};
 use crate::manifest::SignedSession;
+use crate::storage::StorageMasterKey;
 use mornye_network::{HttpRequest, HttpResponse, NetworkSession};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,6 +77,7 @@ impl State {
 
 pub struct SignedRegistry {
     root: PathBuf,
+    master_key: Option<Arc<StorageMasterKey>>,
     pub(super) auth: Arc<AuthRegistry>,
     hints: Mutex<RuntimeHints>,
     scopes: Mutex<BTreeMap<PathBuf, Arc<Mutex<State>>>>,
@@ -85,8 +87,17 @@ pub struct SignedRegistry {
 
 impl SignedRegistry {
     pub fn new(root: &Path, auth: Arc<AuthRegistry>) -> Arc<Self> {
+        Self::with_master_key(root, auth, None)
+    }
+
+    pub fn with_master_key(
+        root: &Path,
+        auth: Arc<AuthRegistry>,
+        master_key: Option<Arc<StorageMasterKey>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             root: root.to_owned(),
+            master_key,
             auth,
             hints: Mutex::default(),
             scopes: Mutex::default(),
@@ -118,7 +129,7 @@ impl SignedRegistry {
     ) -> Result<Arc<SignedSessionClient>, String> {
         self.check()?;
         let config = protocol::defaults(config);
-        let store = RecordStore::open(&self.root, &config)?;
+        let store = RecordStore::open(&self.root, id, &config, self.master_key.clone())?;
         let mut scopes = self.scopes.lock().expect("signed session scopes lock");
         self.check()?;
         let scope = Arc::clone(scopes.entry(store.path().to_owned()).or_default());

@@ -134,7 +134,7 @@ def audit(path: Path, backend: str, abis: Sequence[str], discord_sdk: bool = Fal
             check_archive_integrity(zf, infos)
             names = [info.filename for info in infos]
             for name in names:
-                if not discord_sdk and name.rsplit("/", 1)[-1] == "libdiscord_partner_sdk.so":
+                if not discord_sdk and name.rsplit("/", 1)[-1] in DISCORD_LIBRARIES:
                     raise AuditError("APK unexpectedly contains Discord SDK library: " + name)
             if "assets/flutter_assets/kernel_blob.bin" in names:
                 raise AuditError("debug APK contains assets/flutter_assets/kernel_blob.bin")

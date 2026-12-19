@@ -458,6 +458,18 @@ impl ExtensionManifest {
                     "baseUrl host must be listed in permissions.network",
                 ));
             }
+            for (field, value) in [
+                ("signedSession.endpoints.bootstrap", &session.endpoints.bootstrap),
+                ("signedSession.endpoints.challenge", &session.endpoints.challenge),
+                ("signedSession.endpoints.exchange", &session.endpoints.exchange),
+                ("signedSession.endpoints.refresh", &session.endpoints.refresh),
+            ] {
+                if !value.trim().is_empty()
+                    && let Err(message) = crate::signed_session::protocol::endpoint(session, value)
+                {
+                    return Err(invalid(field, message));
+                }
+            }
         }
         if self.has_capability("rawFfmpeg") && !self.permissions.file {
             return Err(invalid(
@@ -618,7 +630,10 @@ impl ExtensionManifest {
                 let allowed = allowed.trim().to_lowercase();
                 allowed == "*"
                     || allowed == domain
-                    || (allowed.starts_with("*.") && domain.ends_with(&allowed[1..]))
+                    || (allowed.starts_with("*.")
+                        && !domain.starts_with('.')
+                        && domain.len() >= allowed.len()
+                        && domain.ends_with(&allowed[1..]))
             })
     }
 

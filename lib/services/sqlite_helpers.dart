@@ -135,15 +135,8 @@ Future<Database> openAppDatabase(
   );
 }
 
-final RegExp _unicodeHyphenPattern = RegExp(
-  r'[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uFE58\uFE63\uFF0D]',
-);
-
 String normalizeLookupText(String? value) {
-  return (value ?? '')
-      .replaceAll(_unicodeHyphenPattern, '-')
-      .trim()
-      .toLowerCase();
+  return (value ?? '').trim().toLowerCase();
 }
 
 String libraryAlbumKey(String? album, String? albumArtist, String? artist) {

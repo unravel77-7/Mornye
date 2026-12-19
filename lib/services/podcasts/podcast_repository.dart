@@ -57,6 +57,9 @@ PodcastFetch httpPodcastFetch([http.Client? client]) {
     }
 
     var current = url;
+    if (!isAllowedPodcastUri(current)) {
+      throw const PodcastFeedException(PodcastFeedError.invalidUrl);
+    }
     var permanent = true;
     var redirected = false;
     try {
@@ -75,6 +78,9 @@ PodcastFetch httpPodcastFetch([http.Client? client]) {
             permanent = false;
           }
           current = current.resolve(location);
+          if (!isAllowedPodcastUri(current)) {
+            throw const PodcastFeedException(PodcastFeedError.invalidUrl);
+          }
           continue;
         }
         final body = await _readCapped(response.stream).timeout(left());
@@ -134,12 +140,10 @@ Uri normalizePodcastLink(String input) {
   }
   if (!text.contains('://')) text = 'https://$text';
   final uri = Uri.tryParse(text);
-  if (uri == null ||
-      (uri.scheme != 'http' && uri.scheme != 'https') ||
-      uri.host.isEmpty) {
+  if (!isAllowedPodcastUri(uri)) {
     throw const PodcastFeedException(PodcastFeedError.invalidUrl);
   }
-  return uri;
+  return uri!;
 }
 
 /// A new episode a refresh found, with its show.
@@ -287,6 +291,9 @@ class PodcastRepository {
           permanent = false;
         }
         current = current.resolve(location);
+        if (!isAllowedPodcastUri(current)) {
+          throw const PodcastFeedException(PodcastFeedError.invalidUrl);
+        }
         continue;
       }
       if (!redirected) return response;
@@ -345,9 +352,12 @@ class PodcastRepository {
   /// An unchanged feed (304) only records the check time. Returns the
   /// episodes the feed added.
   Future<List<PodcastEpisode>> refresh(PodcastShow show) async {
-    final url = Uri.parse(show.feedUrl);
+    final url = Uri.tryParse(show.feedUrl);
+    if (!isAllowedPodcastUri(url)) {
+      throw const PodcastFeedException(PodcastFeedError.invalidUrl);
+    }
     final response = await _get(
-      url,
+      url!,
       headers: {
         if (show.etag != null) 'If-None-Match': show.etag!,
         if (show.lastModified != null) 'If-Modified-Since': show.lastModified!,

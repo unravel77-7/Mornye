@@ -14,6 +14,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const MAX_ATTEMPTS: u32 = 5;
+const MAX_TOTAL_ATTEMPTS: u32 = 50;
+const MAX_RECENT_PEERS: usize = 256;
 const PROOF_CONTEXT: &str = "mornye-link-pair-v1:";
 
 /// Why a pairing window ended (`linkPairingEnded.reason`).
@@ -46,6 +48,7 @@ struct Window {
     pin: String,
     expires_at: Instant,
     attempts: u32,
+    peer_attempts: HashMap<IpAddr, u32>,
     generation: u64,
 }
 
@@ -82,6 +85,7 @@ impl Pairing {
             pin: pin.clone(),
             expires_at: Instant::now() + self.ttl,
             attempts: 0,
+            peer_attempts: HashMap::new(),
             generation,
         });
         Ok(Opened {
@@ -151,6 +155,15 @@ impl Pairing {
             return (Err(PairError::RateLimited), None);
         }
         if !interval.is_zero() {
+            if !state.recent.contains_key(&peer) && state.recent.len() >= MAX_RECENT_PEERS
+                && let Some(oldest) = state
+                    .recent
+                    .iter()
+                    .min_by_key(|(_, at)| **at)
+                    .map(|(ip, _)| *ip)
+            {
+                state.recent.remove(&oldest);
+            }
             state.recent.insert(peer, now);
         }
         let Some(window) = state.window.as_mut() else {
@@ -166,7 +179,15 @@ impl Pairing {
             proof.trim().to_ascii_lowercase().as_bytes(),
         ) {
             window.attempts += 1;
-            if window.attempts >= MAX_ATTEMPTS {
+            if window.peer_attempts.len() >= MAX_RECENT_PEERS
+                && !window.peer_attempts.contains_key(&peer)
+            {
+                state.window = None;
+                return (Err(PairError::BadProof), Some(ATTEMPTS));
+            }
+            let peer_count = window.peer_attempts.entry(peer).or_default();
+            *peer_count += 1;
+            if *peer_count >= MAX_ATTEMPTS || window.attempts >= MAX_TOTAL_ATTEMPTS {
                 state.window = None;
                 return (Err(PairError::BadProof), Some(ATTEMPTS));
             }

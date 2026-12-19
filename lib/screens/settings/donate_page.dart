@@ -651,7 +651,10 @@ class _DonateMethodItem extends StatelessWidget {
     final uri = Uri.tryParse(url);
     var opened = false;
     try {
-      if (uri != null) {
+      if (uri != null &&
+          uri.scheme == 'https' &&
+          uri.host.isNotEmpty &&
+          uri.userInfo.isEmpty) {
         opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       }
     } on Object {

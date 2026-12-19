@@ -153,22 +153,45 @@ typedef PodcastByteOpener =
       Map<String, String> headers,
     });
 
-/// Opens [url] with `package:http`, following redirects.
+/// Opens [url] with `package:http`, following redirects while keeping every
+/// hop on HTTP/HTTPS and off link-local metadata addresses.
 PodcastByteOpener httpPodcastByteOpener([http.Client? client]) {
   final shared = client ?? http.Client();
   return (url, {headers = const {}}) async {
+    var current = url;
+    if (!isAllowedPodcastUri(current)) {
+      throw const HttpException('Disallowed podcast URL');
+    }
     // Podcast analytics and ad services can add several hops before the CDN.
-    final request = http.Request('GET', url)
-      ..maxRedirects = 10
-      ..headers.addAll(headers);
-    final response = await shared
-        .send(request)
-        .timeout(const Duration(seconds: 20));
-    return PodcastByteResponse(
-      status: response.statusCode,
-      headers: response.headers,
-      body: response.stream,
-    );
+    for (var hop = 0; hop <= 10; hop++) {
+      final request = http.Request('GET', current)
+        ..followRedirects = false
+        ..headers.addAll(headers);
+      final response = await shared
+          .send(request)
+          .timeout(const Duration(seconds: 20));
+      final location = response.headers['location'];
+      if (response.statusCode >= 300 &&
+          response.statusCode < 400 &&
+          location != null &&
+          location.isNotEmpty) {
+        unawaited(response.stream.listen(null).cancel());
+        if (hop == 10) {
+          throw const HttpException('Too many redirects');
+        }
+        current = current.resolve(location);
+        if (!isAllowedPodcastUri(current)) {
+          throw const HttpException('Disallowed podcast redirect URL');
+        }
+        continue;
+      }
+      return PodcastByteResponse(
+        status: response.statusCode,
+        headers: response.headers,
+        body: response.stream,
+      );
+    }
+    throw const HttpException('Too many redirects');
   };
 }
 
@@ -203,6 +226,7 @@ class PodcastDownloads {
 
   /// The kind of the Android foreground work that keeps downloads alive.
   static const workKind = 'podcast_download';
+  static const _maxDownloadBytes = 1024 * 1024 * 1024;
 
   final PodcastDatabase _database;
   final PodcastByteOpener _open;
@@ -323,13 +347,27 @@ class PodcastDownloads {
     await _pump();
   }
 
-  /// The finished file of [episodeId], when it still exists.
+  /// The finished file of [episodeId], when it still exists inside an allowed
+  /// download directory (or as a SAF `content://` URI).
   Future<String?> downloadedPath(String episodeId) async {
     final state = _state(episodeId);
     final path = state.phase == PodcastDownloadPhase.done
         ? state.path
         : (await _database.episode(episodeId))?.downloadedPath;
-    if (path == null || !await _files.exists(path)) return null;
+    if (path == null) return null;
+    if (!path.startsWith('content://')) {
+      final podcastsRoot = p.canonicalize(
+        p.join((await _root()).path, 'podcasts'),
+      );
+      final target = p.canonicalize(path);
+      final allowed =
+          p.isWithin(podcastsRoot, target) ||
+          (folder.isNotEmpty &&
+              !folder.startsWith('content://') &&
+              p.isWithin(p.canonicalize(folder), target));
+      if (!allowed) return null;
+    }
+    if (!await _files.exists(path)) return null;
     return path;
   }
 
@@ -611,9 +649,12 @@ class PodcastDownloads {
     try {
       await part.parent.create(recursive: true);
       var offset = await part.exists() ? await part.length() : 0;
-      final url = Uri.parse(episode.audioUrl);
+      final url = Uri.tryParse(episode.audioUrl);
+      if (!isAllowedPodcastUri(url)) {
+        return await _fail(job, PodcastDownloadFailure.notAudio);
+      }
       final response = await _open(
-        url,
+        url!,
         headers: {
           'User-Agent': podcastUserAgent,
           if (offset > 0) 'Range': 'bytes=$offset-',
@@ -670,12 +711,18 @@ class PodcastDownloads {
           status: status,
         );
       }
-      final length = int.tryParse(headers['content-length'] ?? '');
+      final rawLength = int.tryParse(headers['content-length'] ?? '');
+      final length = rawLength != null && rawLength >= 0 ? rawLength : null;
       final total =
           _rangeTotal(headers['content-range']) ??
           (length == null ? episode.sizeBytes : length + offset);
+      if (total != null && total > _maxDownloadBytes) {
+        unawaited(response.body.listen(null).cancel());
+        return await _fail(job, PodcastDownloadFailure.storage);
+      }
       sink = part.openWrite(mode: append ? FileMode.append : FileMode.write);
       var received = offset;
+      var oversized = false;
       var lastPublished = DateTime.fromMillisecondsSinceEpoch(0);
       _set(
         id,
@@ -686,8 +733,13 @@ class PodcastDownloads {
         ),
       );
       final ended = await job.consume(response.body, idleTimeout, (chunk) {
-        sink!.add(chunk);
         received += chunk.length;
+        if (received > _maxDownloadBytes) {
+          oversized = true;
+          job.stop(_Stop.cancel);
+          return;
+        }
+        sink!.add(chunk);
         final now = DateTime.now();
         if (now.difference(lastPublished) >=
             const Duration(milliseconds: 250)) {
@@ -706,11 +758,15 @@ class PodcastDownloads {
       await sink.flush();
       await sink.close();
       sink = null;
+      if (oversized) {
+        await _deleteFile(part);
+        return await _fail(job, PodcastDownloadFailure.storage);
+      }
       if (job.stopped != null) return;
-      // A stall, an error or a body shorter than announced: the part stays
-      // for a resume.
+      // A stall, an error or a body whose length disagrees with what was
+      // announced: the part stays for a resume.
       if (ended != null ||
-          (total != null && length != null && received < total)) {
+          (total != null && length != null && received != total)) {
         return await _fail(
           job,
           PodcastDownloadFailure.network,
@@ -733,7 +789,6 @@ class PodcastDownloads {
   }
 
   Future<void> _finish(_Job job, File part, File target, int size) async {
-    if (await target.exists()) await target.delete();
     await part.rename(target.path);
     final path = await _place(job.episode, target);
     _set(

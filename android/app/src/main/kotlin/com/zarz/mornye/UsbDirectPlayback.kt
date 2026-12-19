@@ -282,7 +282,7 @@ internal class UsbDirectPlayback(private val context: Context, private val emit:
                 val allowDop = request.call.argument<Boolean>("allowDop") == true
                 // A DAC with several configurations (UAC2 plus a UAC1 fallback)
                 // is described by the one the kernel set.
-                val raw = usb.rawDescriptors
+                val raw = usb.rawDescriptors ?: throw UsbDirectException(UsbDirectFormats.DAC_OPEN, "USB descriptors unavailable")
                 val activeConfiguration = usb.activeConfiguration()
                 val descriptors = UsbDirectFormats.activeConfiguration(raw, activeConfiguration)
                 if (descriptors.size != raw.size) {

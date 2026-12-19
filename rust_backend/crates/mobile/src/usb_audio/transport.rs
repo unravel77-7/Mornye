@@ -704,7 +704,10 @@ impl Session {
                     // A packet the host skipped is a short gap; only a DAC
                     // that left, or one that takes nothing, ends the output.
                     match slot.outcome() {
-                        Outcome::Sent => losses.sent(),
+                        Outcome::Sent => {
+                            losses.sent();
+                            s.frames += slot.music_frames;
+                        }
                         Outcome::Gone => return Err("USB device disconnected".into()),
                         Outcome::Lost => {
                             s.lost += 1;
@@ -713,7 +716,6 @@ impl Session {
                             }
                         }
                     }
-                    s.frames += slot.music_frames;
                     slot.music_frames = 0;
                 }
                 let mut packet_lengths = [0usize; 32];
@@ -768,7 +770,10 @@ impl Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        self.drain();
+        let drained = self.drain();
+        if !drained {
+            return;
+        }
         self.slots.clear();
         self.feedback_slot = None;
         self.release();

@@ -550,6 +550,10 @@ impl Actor {
     }
 }
 
+/// Security limitation: Google Cast receivers on the LAN present device-specific
+/// self-signed TLS certificates without a shared public CA or matching DNS name.
+/// Certificate chain and hostname verification are intentionally skipped to keep
+/// Chromecast compatibility; TLS handshake signatures are still verified below.
 #[derive(Debug)]
 struct AnyCertificate(Arc<CryptoProvider>);
 

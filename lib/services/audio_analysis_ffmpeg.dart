@@ -265,9 +265,12 @@ int? _parseLastAstatsInt(String text, String label) {
 }
 
 /// Escapes a file path for a quoted filter option such as
-/// `ametadata=print:file='...'`.
-String escapeFFmpegFilterPath(String path) =>
-    path.replaceAll(r'\', r'\\').replaceAll(':', r'\:').replaceAll("'", r"\'");
+/// `ametadata=print:file='...'`. FFmpeg runs two unescape passes (filtergraph
+/// then option parser), so a single quote must be escaped as `'\\\''`.
+String escapeFFmpegFilterPath(String path) => path
+    .replaceAll(r'\', r'\\')
+    .replaceAll(':', r'\:')
+    .replaceAll("'", r"'\\\''");
 
 String buildAudioMetricsFilter({
   required double durationSeconds,

@@ -516,7 +516,8 @@ internal object NativeHistoryStore {
         } catch (_: IllegalArgumentException) {
         }
 
-        fun addNormalized(value: String) {
+        fun addNormalized(value: String, depth: Int = 0) {
+            if (depth > 8) return
             val trimmed = value.trim()
             if (trimmed.isEmpty()) return
             if (!visited.add(trimmed)) return
@@ -524,12 +525,18 @@ internal object NativeHistoryStore {
             keys.add(trimmed.lowercase(Locale.ROOT))
             if (trimmed.contains('\\')) {
                 val slash = trimmed.replace('\\', '/')
-                if (slash != trimmed) addNormalized(slash)
+                if (slash != trimmed) addNormalized(slash, depth + 1)
             }
             if (trimmed.contains('%')) {
                 try {
-                    val decoded = Uri.decode(trimmed)
-                    if (decoded != trimmed) addNormalized(decoded)
+                    var current = trimmed
+                    repeat(4) {
+                        if (!current.contains('%')) return@repeat
+                        val decoded = Uri.decode(current)
+                        if (decoded == current) return@repeat
+                        current = decoded
+                        addNormalized(decoded, depth + 1)
+                    }
                 } catch (_: Throwable) {
                 }
             }
@@ -543,9 +550,9 @@ internal object NativeHistoryStore {
                 keys.add(stripped)
                 keys.add(stripped.lowercase(Locale.ROOT))
                 if (parsed.scheme.equals("file", ignoreCase = true)) {
-                    parsed.path?.let { addNormalized(it) }
+                    parsed.path?.let { addNormalized(it, depth + 1) }
                 }
-                for (alias in androidExternalStorageDocumentPaths(parsed)) addNormalized(alias)
+                for (alias in androidExternalStorageDocumentPaths(parsed)) addNormalized(alias, depth + 1)
             } else if (trimmed.startsWith("/")) {
                 try {
                     val asFileUri = Uri.fromFile(File(trimmed)).toString()
@@ -555,7 +562,7 @@ internal object NativeHistoryStore {
                 }
             }
             for (alias in androidEquivalentPaths(trimmed)) {
-                if (alias != trimmed) addNormalized(alias)
+                if (alias != trimmed) addNormalized(alias, depth + 1)
             }
         }
 

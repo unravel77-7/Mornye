@@ -56,7 +56,7 @@ List<PodcastOpmlEntry> parsePodcastOpml(Uint8List bytes) {
     final url = attribute('xmlurl');
     if (url == null) continue;
     final uri = Uri.tryParse(url);
-    if (uri == null || !uri.hasScheme || uri.host.isEmpty) continue;
+    if (!isAllowedPodcastUri(uri)) continue;
     if (!seen.add(url)) continue;
     entries.add(
       PodcastOpmlEntry(

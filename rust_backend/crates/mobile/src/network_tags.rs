@@ -298,7 +298,7 @@ pub(crate) fn promote_cover(
         return Err("Artwork paths must be absolute".into());
     }
     if !source
-        .metadata()
+        .symlink_metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
     {
         return Err("Artwork input must be a nonempty regular file".into());
@@ -321,10 +321,19 @@ pub(crate) fn promote_cover(
     fs::create_dir_all(destination).map_err(|error| error.to_string())?;
     let target = destination.join(format!("network_cover_{digest}.image"));
     if !target
-        .metadata()
+        .symlink_metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
     {
-        let mut input = File::open(source).map_err(|error| error.to_string())?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            );
+        }
+        let mut input = options.open(source).map_err(|error| error.to_string())?;
         if !input
             .metadata()
             .map_err(|error| error.to_string())?

@@ -3,11 +3,13 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:http/http.dart' as http;
 import 'package:mornye/constants/app_info.dart';
 import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
 import 'package:mornye/services/sqlite_helpers.dart' show normalizeLookupText;
+import 'package:mornye/utils/artist_utils.dart' show splitArtistTagValues;
 import 'package:mornye/utils/logger.dart';
 
 final AppLogger _log = AppLogger('DeezerListenBrainzSource');
@@ -54,6 +56,8 @@ class DeezerListenBrainzSource {
   static const String _listenBrainzApiBase = 'https://api.listenbrainz.org';
   static const String _listenBrainzLabsBase = 'https://labs.api.listenbrainz.org';
   static const String _musicBrainzBase = 'https://musicbrainz.org/ws/2';
+  static const int _maxResponseBytes = 2 * 1024 * 1024;
+  static const Duration _musicBrainzMinInterval = Duration(milliseconds: 1100);
   static const String defaultSimilarityAlgorithm =
       'session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30';
 
@@ -66,6 +70,11 @@ class DeezerListenBrainzSource {
 
   final LinkedHashMap<String, _CacheEntry<Object?>> _cache =
       LinkedHashMap<String, _CacheEntry<Object?>>();
+  final Map<String, Future<Object?>> _inFlightRequests =
+      <String, Future<Object?>>{};
+  Future<void> _mbQueueTail = Future<void>.value();
+  DateTime _mbNextAllowedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _mbBackoffUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
   Map<String, String> get _headers => <String, String>{
     'Accept': 'application/json',
@@ -94,7 +103,10 @@ class DeezerListenBrainzSource {
         'limit': limit.clamp(1, 50).toString(),
       },
     );
-    final decoded = await _getJsonMap('dz:search_track:$trimmed:$limit', uri);
+    final decoded = await _getJsonMap(
+      'dz:search_track:${normalizeLookupText(trimmed)}:$limit',
+      uri,
+    );
     if (decoded == null) return const <SmartShuffleCandidate>[];
     return _parseDeezerTrackList(decoded['data'], reason: 'Deezer search match');
   }
@@ -113,7 +125,10 @@ class DeezerListenBrainzSource {
         'limit': limit.clamp(1, 25).toString(),
       },
     );
-    final decoded = await _getJsonMap('dz:search_artist:$trimmed:$limit', uri);
+    final decoded = await _getJsonMap(
+      'dz:search_artist:${normalizeLookupText(trimmed)}:$limit',
+      uri,
+    );
     if (decoded == null) return const <SimilarArtistResult>[];
     return _parseDeezerArtistList(decoded['data']);
   }
@@ -249,10 +264,13 @@ class DeezerListenBrainzSource {
           ? _getJsonMap(
               'dz:track_detail:$dzTrackId',
               Uri.parse('$_deezerBase/track/${Uri.encodeComponent(dzTrackId)}'),
-            )
+            ).timeout(const Duration(seconds: 3), onTimeout: () => null)
+              .catchError((Object _) => null)
           : Future<Map<String, dynamic>?>.value(null);
       final relatedFuture = dzArtistId != null
           ? fetchArtistRelated(dzArtistId, limit: 6)
+              .timeout(const Duration(seconds: 3), onTimeout: () => const [])
+              .catchError((Object _) => const <SimilarArtistResult>[])
           : Future<List<SimilarArtistResult>>.value(
               const <SimilarArtistResult>[],
             );
@@ -260,28 +278,38 @@ class DeezerListenBrainzSource {
           (effectiveArtistForTags.isNotEmpty &&
               (!isMashupOrEdit || underlyingTracks.isNotEmpty))
           ? _fetchMusicBrainzArtistContext(effectiveArtistForTags)
+              .timeout(
+                const Duration(seconds: 3),
+                onTimeout: () => (tags: const <String>[], identity: null),
+              )
+              .catchError(
+                (Object _) => (tags: const <String>[], identity: null),
+              )
           : Future<({List<String> tags, String? identity})>.value((
               tags: const <String>[],
               identity: null,
             ));
       final cleanAlbumHint = _cleanAlbumHint(seedAlbum ?? '');
-      final albumFuture = dzAlbumId != null
-          ? fetchAlbumTopTracks(dzAlbumId, limit: 8)
-          : ((isSoundtrackSeed && cleanAlbumHint.isNotEmpty)
-                ? _fetchItunesAlbumPopularHits(
-                    artist: effectiveArtistForTags,
-                    albumHint: cleanAlbumHint,
-                    limit: 8,
-                  )
-                : (itunesCollectionId != null
-                      ? _lookupItunesSongs(
-                          itunesCollectionId,
-                          limit: 8,
-                          coOccurrenceSource: 'album',
-                        )
-                      : Future<List<SmartShuffleCandidate>>.value(
-                          const <SmartShuffleCandidate>[],
-                        )));
+      final albumFuture =
+          (dzAlbumId != null
+                  ? fetchAlbumTopTracks(dzAlbumId, limit: 8)
+                  : ((isSoundtrackSeed && cleanAlbumHint.isNotEmpty)
+                        ? _fetchItunesAlbumPopularHits(
+                            artist: effectiveArtistForTags,
+                            albumHint: cleanAlbumHint,
+                            limit: 8,
+                          )
+                        : (itunesCollectionId != null
+                              ? _lookupItunesSongs(
+                                  itunesCollectionId,
+                                  limit: 8,
+                                  coOccurrenceSource: 'album',
+                                )
+                              : Future<List<SmartShuffleCandidate>>.value(
+                                  const <SmartShuffleCandidate>[],
+                                ))))
+              .timeout(const Duration(seconds: 3), onTimeout: () => const [])
+              .catchError((Object _) => const <SmartShuffleCandidate>[]);
       final artistTopFuture =
           (!isMashupOrEdit && effectiveArtistForTags.isNotEmpty)
           ? _fetchItunesArtistTopTracks(
@@ -289,6 +317,8 @@ class DeezerListenBrainzSource {
               itunesArtistId: itunesArtistId,
               limit: 8,
             )
+              .timeout(const Duration(seconds: 3), onTimeout: () => const [])
+              .catchError((Object _) => const <SmartShuffleCandidate>[])
           : Future<List<SmartShuffleCandidate>>.value(
               const <SmartShuffleCandidate>[],
             );
@@ -302,6 +332,8 @@ class DeezerListenBrainzSource {
               artist: isMashupOrEdit ? '' : effectivePlaylistArtist,
               limit: 10,
             )
+              .timeout(const Duration(seconds: 3), onTimeout: () => const [])
+              .catchError((Object _) => const <SmartShuffleCandidate>[])
           : Future<List<SmartShuffleCandidate>>.value(
               const <SmartShuffleCandidate>[],
             );
@@ -320,7 +352,7 @@ class DeezerListenBrainzSource {
         albumFuture,
         artistTopFuture,
         playlistFuture,
-      ).wait.timeout(const Duration(seconds: 4));
+      ).wait;
 
       var resolvedAlbumTracks = albumTracks;
       if (resolvedAlbumTracks.isEmpty && itunesCollectionId != null) {
@@ -328,7 +360,9 @@ class DeezerListenBrainzSource {
           itunesCollectionId,
           limit: 8,
           coOccurrenceSource: 'album',
-        );
+        )
+            .timeout(const Duration(seconds: 3), onTimeout: () => const [])
+            .catchError((Object _) => const <SmartShuffleCandidate>[]);
       }
 
       final bpm = (detail?['bpm'] as num?)?.round();
@@ -348,12 +382,19 @@ class DeezerListenBrainzSource {
       if (mbContext.tags.isNotEmpty) {
         context['tags'] = mbContext.tags.take(6).toList();
       }
-      final seedKey = _songKey(cleanArtist, cleanTitle);
-      final cleanSeedKey = _songKey(effectiveArtistForTags, cleanLookupTitle);
+      final seedKey =
+          (cleanArtist.isNotEmpty && cleanTitle.isNotEmpty)
+          ? _songKey(cleanArtist, cleanTitle)
+          : '';
+      final cleanSeedKey =
+          (effectiveArtistForTags.isNotEmpty && cleanLookupTitle.isNotEmpty)
+          ? _songKey(effectiveArtistForTags, cleanLookupTitle)
+          : '';
       final albumMates = [
         for (final t in resolvedAlbumTracks)
-          if (_songKey(t.artist, t.title) != seedKey &&
-              _songKey(t.artist, t.title) != cleanSeedKey)
+          if ((seedKey.isEmpty || _songKey(t.artist, t.title) != seedKey) &&
+              (cleanSeedKey.isEmpty ||
+                  _songKey(t.artist, t.title) != cleanSeedKey))
             '${t.title} - ${t.artist}',
       ];
       if (albumMates.isNotEmpty) {
@@ -362,8 +403,9 @@ class DeezerListenBrainzSource {
       if (artistTopHints.isNotEmpty) {
         context['artistTopHits'] = [
           for (final t in artistTopHints.take(6))
-            if (_songKey(t.artist, t.title) != seedKey &&
-                _songKey(t.artist, t.title) != cleanSeedKey)
+            if ((seedKey.isEmpty || _songKey(t.artist, t.title) != seedKey) &&
+                (cleanSeedKey.isEmpty ||
+                    _songKey(t.artist, t.title) != cleanSeedKey))
               '${t.title} - ${t.artist}',
         ];
       }
@@ -379,7 +421,7 @@ class DeezerListenBrainzSource {
   Future<({List<String> tags, String? identity})> _fetchMusicBrainzArtistContext(
     String artist,
   ) async {
-    final escaped = artist.trim().replaceAll('"', '');
+    final escaped = _escapeLucenePhrase(artist);
     if (escaped.isEmpty) {
       return (tags: const <String>[], identity: null);
     }
@@ -527,7 +569,7 @@ class DeezerListenBrainzSource {
     }
 
     if (artistMbids.isEmpty) {
-      final escapedArtist = cleanArtist.replaceAll('"', '');
+      final escapedArtist = _escapeLucenePhrase(cleanArtist);
       final uri = Uri.parse('$_musicBrainzBase/artist/').replace(
         queryParameters: <String, String>{
           'query': 'artist:"$escapedArtist"',
@@ -577,18 +619,20 @@ class DeezerListenBrainzSource {
       final name = (map['name'] ?? map['artist_name'])?.toString().trim() ?? '';
       if (name.isEmpty) continue;
       final mbid = map['artist_mbid']?.toString().trim();
-      final rawScore = (map['score'] as num?)?.toDouble() ?? 1.0;
-      if (rawScore > maxScore) maxScore = rawScore;
-      parsed.add((name: name, mbid: mbid, rawScore: rawScore));
+      final rawScore = (map['score'] as num?)?.toDouble();
+      final score = (rawScore != null && rawScore.isFinite) ? rawScore : 1.0;
+      if (score > maxScore) maxScore = score;
+      parsed.add((name: name, mbid: mbid, rawScore: score));
     }
 
     parsed.sort((a, b) => b.rawScore.compareTo(a.rawScore));
+    final denom = maxScore > 0 && maxScore.isFinite ? maxScore : 1.0;
     return [
       for (final item in parsed.take(limit))
         SimilarArtistResult(
           name: item.name,
           mbid: item.mbid,
-          score: (item.rawScore / maxScore).clamp(0.1, 1.0),
+          score: (item.rawScore / denom).clamp(0.1, 1.0),
         ),
     ];
   }
@@ -630,18 +674,20 @@ class DeezerListenBrainzSource {
       if (title.isEmpty || artist.isEmpty) continue;
       final mbid = map['recording_mbid']?.toString().trim() ?? '';
       final album = map['release_name']?.toString().trim() ?? '';
-      final rawScore = (map['score'] as num?)?.toDouble() ?? 1.0;
-      if (rawScore > maxScore) maxScore = rawScore;
+      final rawScore = (map['score'] as num?)?.toDouble();
+      final score = (rawScore != null && rawScore.isFinite) ? rawScore : 1.0;
+      if (score > maxScore) maxScore = score;
       rows.add((
         mbid: mbid,
         title: title,
         artist: artist,
         album: album,
-        rawScore: rawScore,
+        rawScore: score,
       ));
     }
 
     rows.sort((a, b) => b.rawScore.compareTo(a.rawScore));
+    final denom = maxScore > 0 && maxScore.isFinite ? maxScore : 1.0;
     final reason = seedLabel == null || seedLabel.isEmpty
         ? 'ListenBrainz similar track'
         : 'Listeners of $seedLabel also play';
@@ -658,7 +704,7 @@ class DeezerListenBrainzSource {
           source: '',
           origin: CandidateOrigin.extension,
           providerTrackId: row.mbid.isNotEmpty ? row.mbid : null,
-          score: (0.45 + 0.45 * (row.rawScore / maxScore)).clamp(0.0, 1.0),
+          score: (0.45 + 0.45 * (row.rawScore / denom)).clamp(0.0, 1.0),
           reason: reason,
           extra: <String, dynamic>{
             'graphSources': <String>['listenbrainz'],
@@ -666,42 +712,6 @@ class DeezerListenBrainzSource {
           },
         ),
     ];
-  }
-
-  /// Fetches similar artist names combining Deezer related artists and
-  /// ListenBrainz similar artists.
-  Future<List<String>> fetchSimilarArtistNames(
-    String artist, {
-    int limit = 10,
-  }) async {
-    final clean = artist.trim();
-    if (clean.isEmpty || limit <= 0) return const <String>[];
-
-    final dzArtistsFuture = searchArtists(clean, limit: 1);
-    final mbFuture = lookupMusicBrainzIds(artist: clean);
-    final dzArtists = await dzArtistsFuture;
-    final mbIds = await mbFuture;
-
-    final relatedFutures = <Future<List<SimilarArtistResult>>>[
-      if (dzArtists.isNotEmpty && dzArtists.first.deezerId != null)
-        fetchArtistRelated(dzArtists.first.deezerId!, limit: limit),
-      if (mbIds.artistMbids.isNotEmpty)
-        fetchListenBrainzSimilarArtists(mbIds.artistMbids.first, limit: limit),
-    ];
-    if (relatedFutures.isEmpty) return const <String>[];
-
-    final results = await Future.wait(relatedFutures);
-    final seen = <String>{normalizeLookupText(clean)};
-    final names = <String>[];
-    for (final group in results) {
-      for (final item in group) {
-        final key = normalizeLookupText(item.name);
-        if (key.isEmpty || !seen.add(key)) continue;
-        names.add(item.name);
-        if (names.length >= limit) return names;
-      }
-    }
-    return names;
   }
 
   /// Combines Deezer radio/related tracks and ListenBrainz similar recordings
@@ -1174,11 +1184,22 @@ class DeezerListenBrainzSource {
     return items;
   }
 
+  static final RegExp _trailingReleaseTypePattern = RegExp(
+    r'\s*-\s*(?:EP|Single|Deluxe|OST|Soundtrack)$',
+    caseSensitive: false,
+  );
+
   static String _cleanAlbumHint(String rawAlbum) {
     var cleaned = rawAlbum
         .replaceAll(_bracketSubtitlePattern, ' ')
-        .replaceAll(RegExp(r'\s*-\s*[^-]+-$'), ' ')
-        .replaceAll(RegExp(r'\b(original soundtrack|motion picture|soundtrack|ep|single)\b', caseSensitive: false), ' ')
+        .replaceAll(_trailingReleaseTypePattern, ' ')
+        .replaceAll(
+          RegExp(
+            r'\b(original soundtrack|motion picture|soundtrack|ep|single)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
         .replaceAll(RegExp(r'[:\-]+'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
@@ -1209,7 +1230,8 @@ class DeezerListenBrainzSource {
           extra: <String, dynamic>{
             ...hit.extra,
             'coOccurrenceSource': 'album',
-            'deezerRank': (780000 - i * 45000).clamp(350000, 780000),
+            'rankSource': 'itunes',
+            'itunesPopularRank': (100 - i * 8).clamp(20, 100),
           },
         ),
       );
@@ -1258,9 +1280,6 @@ class DeezerListenBrainzSource {
           : (sortPopular
                 ? (0.84 - rankIdx * 0.03).clamp(0.55, 0.84)
                 : (0.56 - rankIdx * 0.015).clamp(0.40, 0.56));
-      final syntheticRank = sortPopular
-          ? (850000 - rankIdx * 45000).clamp(250000, 850000)
-          : null;
       final candidate = _parseItunesTrack(
         map,
         score: baseScore,
@@ -1270,7 +1289,10 @@ class DeezerListenBrainzSource {
         extraFlags: <String, dynamic>{
           'coOccurrenceSource': coOccurrenceSource,
           if (coOccurrenceSource == 'artistTop') 'fromArtistGraph': true,
-          'deezerRank': ?syntheticRank,
+          if (sortPopular) ...<String, dynamic>{
+            'rankSource': 'itunes',
+            'itunesPopularRank': (100 - rankIdx * 8).clamp(20, 100),
+          },
         },
       );
       if (candidate == null) continue;
@@ -1349,7 +1371,8 @@ class DeezerListenBrainzSource {
               ...searched[i].extra,
               'coOccurrenceSource': 'artistTop',
               'fromArtistGraph': true,
-              'deezerRank': (820000 - i * 45000).clamp(250000, 820000),
+              'rankSource': 'itunes',
+              'itunesPopularRank': (100 - i * 8).clamp(20, 100),
             },
           ),
     ];
@@ -1412,10 +1435,11 @@ class DeezerListenBrainzSource {
     if (data is! List) return const <SmartShuffleCandidate>[];
 
     final albumTitle = decoded?['title']?.toString().trim() ?? '';
-    final albumCover =
-        decoded?['cover_medium']?.toString().trim() ??
-        decoded?['cover_big']?.toString().trim() ??
-        decoded?['cover']?.toString().trim();
+    final albumCover = _firstNonEmpty(<Object?>[
+      decoded?['cover_medium'],
+      decoded?['cover_big'],
+      decoded?['cover'],
+    ]);
 
     final parsed = <SmartShuffleCandidate>[];
     for (final entry in data) {
@@ -1602,6 +1626,7 @@ class DeezerListenBrainzSource {
     for (var i = 0; i < picks.length; i++) {
       final matches = resolvedArtists[i];
       if (matches.isEmpty || matches.first.deezerId == null) continue;
+      if (!_artistMatchesSeed(matches.first.name, picks[i].name)) continue;
       topTrackFutures.add(
         fetchArtistTopTracks(
           matches.first.deezerId!,
@@ -1621,7 +1646,8 @@ class DeezerListenBrainzSource {
   ) {
     final sourcesA = _stringList(a.extra['graphSources']);
     final sourcesB = _stringList(b.extra['graphSources']);
-    final combinedSources = <String>{...sourcesA, ...sourcesB}.toList();
+    final combinedSources = <String>{...sourcesA, ...sourcesB}.toList()
+      ..sort();
     final overlapBoost = combinedSources.length > 1 ? 0.14 : 0.04;
     final mergedScore = math.min(
       1.0,
@@ -1634,14 +1660,19 @@ class DeezerListenBrainzSource {
             !b.id.startsWith('deezer:'));
     final primary = preferA ? a : b;
     final secondary = preferA ? b : a;
+    final hasDeezer = combinedSources.contains('deezer');
+    final hasLb = combinedSources.contains('listenbrainz');
+    final mergedReason = (hasDeezer && hasLb)
+        ? 'Deezer + ListenBrainz match'
+        : (combinedSources.length > 1
+              ? '${combinedSources.join(' + ')} match'
+              : (primary.reason ?? secondary.reason));
     return primary.copyWith(
       album: primary.album.isNotEmpty ? primary.album : secondary.album,
       durationMs: primary.durationMs ?? secondary.durationMs,
       coverUrl: primary.coverUrl ?? secondary.coverUrl,
       score: mergedScore,
-      reason: combinedSources.length > 1
-          ? 'Deezer + ListenBrainz match'
-          : (primary.reason ?? secondary.reason),
+      reason: mergedReason,
       extra: <String, dynamic>{
         ...secondary.extra,
         ...primary.extra,
@@ -1702,11 +1733,12 @@ class DeezerListenBrainzSource {
         (albumMap['title']?.toString().trim().isNotEmpty == true)
         ? albumMap['title']!.toString().trim()
         : (albumTitleOverride?.trim() ?? '');
-    final cover =
-        albumMap['cover_medium']?.toString().trim() ??
-        albumMap['cover_big']?.toString().trim() ??
-        albumMap['cover']?.toString().trim() ??
-        coverOverride?.trim();
+    final cover = _firstNonEmpty(<Object?>[
+      albumMap['cover_medium'],
+      albumMap['cover_big'],
+      albumMap['cover'],
+      coverOverride,
+    ]);
     final durationSec = (map['duration'] as num?)?.toInt();
     final isrc = map['isrc']?.toString().trim();
     final rank = (map['rank'] as num?)?.toInt();
@@ -1751,9 +1783,10 @@ class DeezerListenBrainzSource {
       final name = map['name']?.toString().trim() ?? '';
       if (name.isEmpty) continue;
       final id = map['id']?.toString().trim();
-      final picture =
-          map['picture_medium']?.toString().trim() ??
-          map['picture']?.toString().trim();
+      final picture = _firstNonEmpty(<Object?>[
+        map['picture_medium'],
+        map['picture'],
+      ]);
       items.add(
         SimilarArtistResult(
           name: name,
@@ -1796,15 +1829,72 @@ class DeezerListenBrainzSource {
       _cache.remove(cacheKey);
     }
 
+    final inFlight = _inFlightRequests[cacheKey];
+    if (inFlight != null) return inFlight;
+
+    final future = _fetchDecodedJson(cacheKey, uri);
+    _inFlightRequests[cacheKey] = future;
     try {
-      final response = await _client.get(uri, headers: _headers).timeout(timeout);
-      if (response.statusCode != 200) {
-        _log.d('HTTP ${response.statusCode} from ${uri.host}${uri.path}');
+      return await future;
+    } finally {
+      if (identical(_inFlightRequests[cacheKey], future)) {
+        _inFlightRequests.remove(cacheKey);
+      }
+    }
+  }
+
+  Future<void> _awaitMusicBrainzSlot() async {
+    final completer = Completer<void>();
+    final prev = _mbQueueTail;
+    _mbQueueTail = completer.future;
+    try {
+      await prev;
+      final now = _now();
+      final waitUntil = _mbBackoffUntil.isAfter(_mbNextAllowedAt)
+          ? _mbBackoffUntil
+          : _mbNextAllowedAt;
+      if (waitUntil.isAfter(now)) {
+        await Future<void>.delayed(waitUntil.difference(now));
+      }
+      _mbNextAllowedAt = _now().add(_musicBrainzMinInterval);
+    } finally {
+      completer.complete();
+    }
+  }
+
+  Future<Object?> _fetchDecodedJson(String cacheKey, Uri uri) async {
+    final isMusicBrainz = uri.host.toLowerCase().contains('musicbrainz.org');
+    if (isMusicBrainz) {
+      await _awaitMusicBrainzSlot();
+    }
+    try {
+      final request = http.Request('GET', uri)..headers.addAll(_headers);
+      final streamed = await _client.send(request).timeout(timeout);
+      if (streamed.statusCode != 200) {
+        _log.d('HTTP ${streamed.statusCode} from ${uri.host}${uri.path}');
+        if (isMusicBrainz &&
+            (streamed.statusCode == 429 || streamed.statusCode == 503)) {
+          _mbBackoffUntil = _now().add(const Duration(seconds: 5));
+        }
+        // Drain/cancel stream cleanly without buffering unbounded bytes.
+        await streamed.stream.drain<void>().catchError((Object _) {});
         return null;
       }
-      final body = utf8.decode(response.bodyBytes, allowMalformed: true);
+      final bytes = await _readStreamCapped(
+        streamed.stream,
+        _maxResponseBytes,
+      ).timeout(timeout);
+      if (bytes == null) {
+        _log.d('Response exceeded $_maxResponseBytes bytes from ${uri.host}');
+        return null;
+      }
+      final body = utf8.decode(bytes, allowMalformed: true);
       final decoded = jsonDecode(body);
-      _putCache(cacheKey, decoded, now.add(cacheTtl));
+      if (decoded is Map && decoded['error'] != null) {
+        _log.d('Upstream API error for ${uri.host}: ${decoded['error']}');
+        return null;
+      }
+      _putCache(cacheKey, decoded, _now().add(cacheTtl));
       return decoded;
     } on TimeoutException {
       _log.d('Timeout fetching ${uri.host}${uri.path}');
@@ -1819,10 +1909,35 @@ class DeezerListenBrainzSource {
       _log.d('Invalid JSON from ${uri.host}: ${error.message}');
       return null;
     } catch (error) {
-      _log.w('Unexpected error fetching ${uri.host}: $error');
+      _log.w('Unexpected error fetching ${uri.host}: ${error.runtimeType}');
       return null;
     }
   }
+
+  static Future<List<int>?> _readStreamCapped(
+    Stream<List<int>> stream,
+    int maxBytes,
+  ) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in stream) {
+      if (builder.length + chunk.length > maxBytes) {
+        return null;
+      }
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  static String? _firstNonEmpty(List<Object?> values) {
+    for (final raw in values) {
+      final text = raw?.toString().trim() ?? '';
+      if (text.isNotEmpty) return text;
+    }
+    return null;
+  }
+
+  static String _escapeLucenePhrase(String input) =>
+      input.trim().replaceAll(r'\', r'\\').replaceAll('"', '');
 
   void _putCache(String key, Object? value, DateTime expiresAt) {
     if (maxCacheEntries <= 0) return;
@@ -1841,21 +1956,16 @@ class DeezerListenBrainzSource {
     final candNorm = normalizeLookupText(candidateArtist);
     if (seedNorm.isEmpty || candNorm.isEmpty) return false;
     if (candNorm == seedNorm) return true;
-    final splitPattern = RegExp(
-      r'\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bx\b)\s*',
-      caseSensitive: false,
-    );
-    final seedTokens = seedNorm
-        .split(splitPattern)
-        .map((s) => s.trim())
+    final seedTokens = splitArtistTagValues(seedArtist)
+        .map(normalizeLookupText)
         .where((s) => s.isNotEmpty)
-        .toSet();
-    final candTokens = candNorm
-        .split(splitPattern)
-        .map((s) => s.trim())
+        .toList(growable: false);
+    final candTokens = splitArtistTagValues(candidateArtist)
+        .map(normalizeLookupText)
         .where((s) => s.isNotEmpty)
-        .toSet();
-    if (seedTokens.any(candTokens.contains)) return true;
+        .toList(growable: false);
+    final candSet = candTokens.toSet();
+    if (seedTokens.any(candSet.contains)) return true;
     return seedTokens.isNotEmpty &&
         seedTokens.first.length >= 4 &&
         candTokens.isNotEmpty &&
@@ -1866,7 +1976,11 @@ class DeezerListenBrainzSource {
     r'["\u201c\u201d][^"\u201c\u201d]*["\u201c\u201d]',
   );
   static final RegExp _bracketSubtitlePattern = RegExp(
-    r'\s*[\(\[].*?[\)\]]',
+    r'\s*(?:\([^)]*\)|\[[^\]]*\])',
+  );
+  static final RegExp _genericSubtitleNoisePattern = RegExp(
+    r'^(?:feat\.?|ft\.?|with|remix|remaster(?:ed)?|live|acoustic|instrumental|karaoke|radio edit|edit|extended|original mix|version|ver\.?|slowed|sped up|speed up|reverb|nightcore|mono|stereo|deluxe|bonus track|explicit|clean|demo|\d{4}\s+remaster(?:ed)?)\b',
+    caseSensitive: false,
   );
 
   static String _cleanSeedTitleForLookup(String rawTitle) {
@@ -1881,14 +1995,24 @@ class DeezerListenBrainzSource {
   static String _extractFranchiseHint(String rawTitle) {
     final parts = <String>[];
     for (final m in _quotedSubtitlePattern.allMatches(rawTitle)) {
-      final inner = m.group(0)?.replaceAll(RegExp(r'["\u201c\u201d]'), '').trim() ?? '';
-      if (inner.length >= 3) parts.add(inner);
+      final inner =
+          m.group(0)?.replaceAll(RegExp(r'["\u201c\u201d]'), '').trim() ?? '';
+      if (inner.length >= 3 && !_genericSubtitleNoisePattern.hasMatch(inner)) {
+        parts.add(inner);
+      }
     }
     for (final m in _bracketSubtitlePattern.allMatches(rawTitle)) {
-      final inner = m.group(0)?.replaceAll(RegExp(r'[\(\)\[\]]'), '').trim() ?? '';
-      if (inner.length >= 3) parts.add(inner);
+      final inner =
+          m.group(0)?.replaceAll(RegExp(r'[\(\)\[\]]'), '').trim() ?? '';
+      if (inner.length >= 3 && !_genericSubtitleNoisePattern.hasMatch(inner)) {
+        parts.add(inner);
+      }
     }
-    return parts.join(' ').replaceAll(RegExp(r'[:\-]+'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    return parts
+        .join(' ')
+        .replaceAll(RegExp(r'[:\-]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
   }
 
   static bool _looksLikeSoundtrack(String title, String album) {

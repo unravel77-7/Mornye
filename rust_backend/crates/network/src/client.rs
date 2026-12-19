@@ -34,7 +34,9 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::StreamReader;
 use tower_service::Service;
 
-use headers::{canonical_header, forward_sensitive_headers, update_explicit_cookies};
+use headers::{
+    canonical_header, forward_sensitive_headers, has_sensitive_headers, update_explicit_cookies,
+};
 use pool::Pool;
 use stream::ResponseBody;
 
@@ -598,7 +600,9 @@ impl NetworkSession {
                             headers.remove(name);
                         }
                     }
-                    if !forward_sensitive_headers(&original.hostname, &target.hostname) {
+                    if !forward_sensitive_headers(&original, &target)
+                        || (url.scheme == "https" && target.scheme == "http")
+                    {
                         for name in [
                             header::AUTHORIZATION,
                             header::WWW_AUTHENTICATE,
@@ -786,7 +790,8 @@ impl NetworkSession {
                 if pool.allow_http_fallback
                     && self.permissions.is_none()
                     && url.scheme == "https"
-                    && can_replay =>
+                    && can_replay
+                    && !has_sensitive_headers(&outgoing) =>
             {
                 response_url.scheme = "http".into();
                 let uri = response_url.request_uri()?;

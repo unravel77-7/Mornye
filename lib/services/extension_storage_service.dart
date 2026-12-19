@@ -299,16 +299,11 @@ class ExtensionStorageService {
 
   /// Whether the secure store took [key] and gives it back. A store that
   /// accepts a key it does not keep would lose it again on the next launch.
+  /// Transient keystore exceptions propagate so callers do not permanently
+  /// downgrade to an unsecured local key file.
   static Future<bool> _storeSecurely(String key) async {
-    try {
-      await _secureStorage.write(key: _extensionMasterKeyName, value: key);
-      return await _secureStorage.read(key: _extensionMasterKeyName) == key;
-    } catch (_) {
-      // Linux reports a missing or locked keyring, and the user starts it or
-      // turns on unsecured storage. Elsewhere there is nothing to turn on.
-      if (supportsUnsecuredStorage) rethrow;
-      return false;
-    }
+    await _secureStorage.write(key: _extensionMasterKeyName, value: key);
+    return await _secureStorage.read(key: _extensionMasterKeyName) == key;
   }
 
   static Future<_KeyRecord> _readKeyRecord(Directory dataDir) async {
@@ -334,8 +329,15 @@ class ExtensionStorageService {
     return _noKeyRecord;
   }
 
-  static Future<void> _writeKeyRecord(Directory dataDir, _KeyRecord record) =>
-      File(p.join(dataDir.path, _keyRecordFileName)).writeAsString(
+  static Future<void> _writeKeyRecord(
+    Directory dataDir,
+    _KeyRecord record,
+  ) async {
+    final target = File(p.join(dataDir.path, _keyRecordFileName));
+    final nonce = Random.secure().nextInt(0x7fffffff).toRadixString(16);
+    final temp = File('${target.path}.$nonce.tmp');
+    try {
+      await temp.writeAsString(
         jsonEncode({
           'issued': record.issued,
           'lost': record.lost,
@@ -343,6 +345,17 @@ class ExtensionStorageService {
         }),
         flush: true,
       );
+      try {
+        await temp.rename(target.path);
+      } on FileSystemException {
+        if (!await target.exists()) rethrow;
+        await target.delete();
+        await temp.rename(target.path);
+      }
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
+  }
 
   /// Renames every encrypted file to `<name>.lost`, replacing the one from an
   /// earlier loss, and returns how many. Nothing reads those files; they are

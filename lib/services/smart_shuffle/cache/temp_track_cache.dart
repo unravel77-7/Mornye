@@ -47,6 +47,28 @@ class TempTrackCache implements TempTrackCacheInterface {
   static const String _stagingFolderName = 'staging';
   static const String _manifestName = 'manifest.json';
   static const Duration _downloadTimeout = Duration(seconds: 60);
+  static const int _maxTrackDownloadBytes = 250 * 1024 * 1024;
+  static const int _maxRedirects = 5;
+
+  /// Full 16-byte ASF Header Object GUID for WMA/ASF containers.
+  static const List<int> _asfHeaderGuid = <int>[
+    0x30,
+    0x26,
+    0xB2,
+    0x75,
+    0x8E,
+    0x66,
+    0xCF,
+    0x11,
+    0xA6,
+    0xD9,
+    0x00,
+    0xAA,
+    0x00,
+    0x62,
+    0xCE,
+    0x6C,
+  ];
 
   final Directory? _cacheDirectoryOverride;
   final Future<Directory> Function()? _temporaryDirectory;
@@ -62,6 +84,7 @@ class TempTrackCache implements TempTrackCacheInterface {
   bool _disposed = false;
   int _clearGeneration = 0;
   int _evictedCount = 0;
+  int _fileNameSerial = 0;
 
   // Ordered from least-recently-used (head) to most-recently-used (tail).
   final LinkedHashMap<String, _ManifestEntry> _entries =
@@ -104,15 +127,63 @@ class TempTrackCache implements TempTrackCacheInterface {
     });
   }
 
+  /// Updates cache budget limits without deleting active `staging/` folders
+  /// or in-flight `.part` downloads.
+  Future<void> updateLimits(SmartShuffleConfig config) {
+    return _runSerialized(() async {
+      if (_disposed) return;
+      _config = config;
+      await _initLocked(cleanOrphans: false);
+    });
+  }
+
+  /// Returns whether [filePath] resolves canonically inside [rootPath] and
+  /// is a regular (non-symlink) file on disk.
+  static Future<bool> isRegularFileWithin(
+    String filePath,
+    String rootPath,
+  ) async {
+    try {
+      final type = await FileSystemEntity.type(filePath, followLinks: false);
+      if (type != FileSystemEntityType.file) return false;
+      final canonicalRoot = await Directory(rootPath).resolveSymbolicLinks();
+      final canonicalFile = await File(filePath).resolveSymbolicLinks();
+      return p.isWithin(canonicalRoot, canonicalFile);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Returns whether [path] is canonically inside [rootPath] (without requiring
+  /// the path to be a file).
+  static Future<bool> isCanonicalWithin(String path, String rootPath) async {
+    try {
+      final canonicalRoot = await Directory(rootPath).resolveSymbolicLinks();
+      final canonicalPath = await File(path).resolveSymbolicLinks();
+      return p.isWithin(canonicalRoot, canonicalPath);
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Future<String?> getCachedPath(String trackKey) {
     return _runSerialized(() async {
+      if (_disposed) return null;
       await _ensureInitializedLocked();
       final entry = _entries[trackKey];
       if (entry == null) return null;
 
       final file = File(p.join(_rootDir!.path, entry.fileName));
-      if (!await file.exists()) {
+      final type = await FileSystemEntity.type(file.path, followLinks: false);
+      if (type != FileSystemEntityType.file) {
+        _entries.remove(trackKey);
+        _scheduleManifestSave();
+        _emitStats();
+        return null;
+      }
+
+      if (!await isCanonicalWithin(file.path, _rootDir!.path)) {
         _entries.remove(trackKey);
         _scheduleManifestSave();
         _emitStats();
@@ -181,19 +252,41 @@ class TempTrackCache implements TempTrackCacheInterface {
   Future<String> registerTempFile({
     required String trackKey,
     required String tempFilePath,
+    String? allowedRoot,
   }) {
     if (trackKey.trim().isEmpty) {
       throw ArgumentError.value(trackKey, 'trackKey', 'Must not be empty');
     }
     return _runSerialized(() async {
+      if (_disposed) {
+        throw StateError('TempTrackCache has been disposed');
+      }
       await _ensureInitializedLocked();
-      final sourceFile = File(tempFilePath);
-      if (!await sourceFile.exists()) {
+      final sourceType = await FileSystemEntity.type(
+        tempFilePath,
+        followLinks: false,
+      );
+      if (sourceType == FileSystemEntityType.link) {
         throw FileSystemException(
-          'Temp file does not exist',
+          'Refusing symlink temp file',
           tempFilePath,
         );
       }
+      if (sourceType != FileSystemEntityType.file) {
+        throw FileSystemException(
+          'Temp file does not exist or is not a regular file',
+          tempFilePath,
+        );
+      }
+      if (allowedRoot != null && allowedRoot.trim().isNotEmpty) {
+        if (!await isRegularFileWithin(tempFilePath, allowedRoot)) {
+          throw FileSystemException(
+            'Temp file is outside allowed staging root',
+            tempFilePath,
+          );
+        }
+      }
+      final sourceFile = File(tempFilePath);
       final size = await sourceFile.length();
       if (size <= 0) {
         throw FileSystemException(
@@ -296,6 +389,9 @@ class TempTrackCache implements TempTrackCacheInterface {
   Future<void> remove(String trackKey) {
     return _runSerialized(() async {
       await _ensureInitializedLocked();
+      if (_keyEpochs.length > 1024) {
+        _keyEpochs.remove(_keyEpochs.keys.first);
+      }
       _keyEpochs[trackKey] = (_keyEpochs[trackKey] ?? 0) + 1;
       final entry = _entries.remove(trackKey);
       if (entry != null) {
@@ -367,7 +463,7 @@ class TempTrackCache implements TempTrackCacheInterface {
     });
 
     final partName =
-        '${_hashString(trackKey)}_${_now().microsecondsSinceEpoch}.part';
+        '${_hashString(trackKey)}_${_now().microsecondsSinceEpoch}_${++_fileNameSerial}.part';
     final partFile = File(p.join(root.path, partName));
     var resolvedExt = _normalizeExtension(fileExtension);
 
@@ -390,11 +486,14 @@ class TempTrackCache implements TempTrackCacheInterface {
         final localPath = (parsedUri != null && parsedUri.scheme == 'file')
             ? parsedUri.toFilePath()
             : sourcePathOrUrl;
+        if (!await isRegularFileWithin(localPath, root.path)) {
+          throw FileSystemException(
+            'Refusing local source outside cache directory',
+            localPath,
+          );
+        }
         resolvedExt ??= _extractExtension(localPath);
         final sourceFile = File(localPath);
-        if (!await sourceFile.exists()) {
-          throw FileSystemException('Source audio file missing', localPath);
-        }
         await _copyToFile(sourceFile, partFile);
       }
 
@@ -473,6 +572,13 @@ class TempTrackCache implements TempTrackCacheInterface {
       final localPath = (resolvedUri != null && resolvedUri.scheme == 'file')
           ? resolvedUri.toFilePath()
           : resolved;
+      final rootPath = _rootDir?.path;
+      if (rootPath == null || !await isRegularFileWithin(localPath, rootPath)) {
+        throw FileSystemException(
+          'Refusing virtual network local path outside cache directory',
+          localPath,
+        );
+      }
       await _copyToFile(File(localPath), partFile);
       return;
     }
@@ -500,13 +606,56 @@ class TempTrackCache implements TempTrackCacheInterface {
     required Map<String, String> headers,
   }) async {
     final client = _httpClient();
-    final request = http.Request('GET', uri)..headers.addAll(headers);
-    final response = await client.send(request).timeout(_downloadTimeout);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
+    var currentUri = uri;
+    http.StreamedResponse? response;
+
+    for (var hop = 0; hop <= _maxRedirects; hop++) {
+      await _assertSafeHttpUri(currentUri);
+      final request = http.Request('GET', currentUri)
+        ..followRedirects = false
+        ..headers.addAll(headers);
+      final candidate = await client.send(request).timeout(_downloadTimeout);
+      if (candidate.statusCode >= 300 && candidate.statusCode < 400) {
+        final location = candidate.headers['location']?.trim() ?? '';
+        await candidate.stream.drain<void>();
+        if (location.isEmpty || hop == _maxRedirects) {
+          throw HttpException(
+            'Too many or invalid redirects (${candidate.statusCode})',
+            uri: currentUri,
+          );
+        }
+        final nextUri = currentUri.resolve(location);
+        if (nextUri.scheme != 'http' && nextUri.scheme != 'https') {
+          throw HttpException(
+            'Blocked redirect to unsupported scheme: ${nextUri.scheme}',
+            uri: nextUri,
+          );
+        }
+        currentUri = nextUri;
+        continue;
+      }
+      response = candidate;
+      break;
+    }
+
+    if (response == null ||
+        response.statusCode < 200 ||
+        response.statusCode >= 300) {
+      if (response != null) {
+        await response.stream.drain<void>();
+      }
+      throw HttpException(
+        'Failed to fetch temp track (${response?.statusCode ?? 0})',
+        uri: currentUri,
+      );
+    }
+
+    final expectedLength = response.contentLength;
+    if (expectedLength != null && expectedLength > _maxTrackDownloadBytes) {
       await response.stream.drain<void>();
       throw HttpException(
-        'Failed to fetch temp track (${response.statusCode})',
-        uri: uri,
+        'Temp track exceeds maximum allowed size ($expectedLength bytes)',
+        uri: currentUri,
       );
     }
 
@@ -518,6 +667,12 @@ class TempTrackCache implements TempTrackCacheInterface {
           throw StateError('TempTrackCache disposed during download');
         }
         written += chunk.length;
+        if (written > _maxTrackDownloadBytes) {
+          throw HttpException(
+            'Temp track download exceeded maximum allowed size',
+            uri: currentUri,
+          );
+        }
         sink.add(chunk);
       }
       await sink.flush();
@@ -526,10 +681,90 @@ class TempTrackCache implements TempTrackCacheInterface {
     }
 
     if (written <= 0) {
-      throw HttpException('Empty response body for temp track', uri: uri);
+      throw HttpException('Empty response body for temp track', uri: currentUri);
+    }
+    if (expectedLength != null &&
+        expectedLength >= 0 &&
+        written != expectedLength) {
+      throw HttpException(
+        'Incomplete temp track download ($written/$expectedLength bytes)',
+        uri: currentUri,
+      );
     }
 
     return _extensionFromMimeType(response.headers['content-type']);
+  }
+
+  /// Blocks non-http(s) schemes and loopback / private / link-local / metadata
+  /// IP targets to mitigate SSRF from extension-supplied URLs.
+  static Future<void> _assertSafeHttpUri(Uri uri) async {
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') {
+      throw HttpException('Unsupported URL scheme: $scheme', uri: uri);
+    }
+    final host = uri.host.trim().toLowerCase();
+    if (host.isEmpty ||
+        host == 'localhost' ||
+        host.endsWith('.localhost') ||
+        host == 'metadata.google.internal') {
+      throw HttpException('Blocked internal host', uri: uri);
+    }
+    final literal = InternetAddress.tryParse(host);
+    if (literal != null) {
+      if (_isDisallowedAddress(literal)) {
+        throw HttpException('Blocked private/loopback address', uri: uri);
+      }
+      return;
+    }
+    try {
+      final resolved = await InternetAddress.lookup(host).timeout(
+        const Duration(seconds: 5),
+      );
+      for (final addr in resolved) {
+        if (_isDisallowedAddress(addr)) {
+          throw HttpException('Blocked resolved private/loopback address', uri: uri);
+        }
+      }
+    } on HttpException {
+      rethrow;
+    } on SocketException {
+      // Let the HTTP client report connectivity errors directly.
+    } on TimeoutException {
+      // Let the HTTP client handle timeout cleanly.
+    }
+  }
+
+  static bool _isDisallowedAddress(InternetAddress addr) {
+    if (addr.isLoopback || addr.isLinkLocal || addr.isMulticast) return true;
+    final raw = addr.rawAddress;
+    if (addr.type == InternetAddressType.IPv4 && raw.length == 4) {
+      final b0 = raw[0];
+      final b1 = raw[1];
+      if (b0 == 0) return true; // 0.0.0.0/8
+      if (b0 == 10) return true; // 10.0.0.0/8
+      if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; // CGNAT 100.64.0.0/10
+      if (b0 == 127) return true; // 127.0.0.0/8
+      if (b0 == 169 && b1 == 254) return true; // Link-local / cloud metadata
+      if (b0 == 172 && b1 >= 16 && b1 <= 31) return true; // 172.16.0.0/12
+      if (b0 == 192 && b1 == 168) return true; // 192.168.0.0/16
+    } else if (addr.type == InternetAddressType.IPv6 && raw.length == 16) {
+      // Unspecified (::)
+      if (raw.every((b) => b == 0)) return true;
+      // Unique local fc00::/7
+      if ((raw[0] & 0xFE) == 0xFC) return true;
+      // Link-local fe80::/10
+      if (raw[0] == 0xFE && (raw[1] & 0xC0) == 0x80) return true;
+      // IPv4-mapped ::ffff:a.b.c.d
+      final isV4Mapped =
+          raw.take(10).every((b) => b == 0) && raw[10] == 0xFF && raw[11] == 0xFF;
+      if (isV4Mapped) {
+        final v4 = InternetAddress(
+          '${raw[12]}.${raw[13]}.${raw[14]}.${raw[15]}',
+        );
+        return _isDisallowedAddress(v4);
+      }
+    }
+    return false;
   }
 
   http.Client _httpClient() {
@@ -596,10 +831,17 @@ class TempTrackCache implements TempTrackCacheInterface {
         if (item is! Map) continue;
         final entry = _ManifestEntry.fromJson(item.cast<String, dynamic>());
         if (entry == null) continue;
-        if (p.basename(entry.fileName) != entry.fileName) continue;
+        final name = entry.fileName;
+        if (name == '.' ||
+            name == '..' ||
+            name == _manifestName ||
+            name == '$_manifestName.tmp' ||
+            p.basename(name) != name) {
+          continue;
+        }
 
-        final file = File(p.join(root.path, entry.fileName));
-        if (!await file.exists()) continue;
+        final file = File(p.join(root.path, name));
+        if (!await isRegularFileWithin(file.path, root.path)) continue;
         final actualSize = await file.length();
         if (actualSize <= 0) {
           await _deleteQuietly(file);
@@ -814,7 +1056,7 @@ class TempTrackCache implements TempTrackCacheInterface {
   String _uniqueFileName(String trackKey, String extension) {
     final hash = _hashString(trackKey);
     final stamp = _now().microsecondsSinceEpoch;
-    return '${hash}_$stamp$extension';
+    return '${hash}_${stamp}_${++_fileNameSerial}$extension';
   }
 
   static String _hashString(String input) =>
@@ -914,6 +1156,12 @@ class TempTrackCache implements TempTrackCacheInterface {
           header[2] == 0xBF) {
         offset = 3;
       }
+      // Reject UTF-16 BOMs and 0xFF 0xFF filler noise before audio sniffing.
+      if ((header[0] == 0xFF && header[1] == 0xFE) ||
+          (header[0] == 0xFE && header[1] == 0xFF) ||
+          (header[0] == 0xFF && header[1] == 0xFF)) {
+        return null;
+      }
       final asciiStart = String.fromCharCodes(
         header.skip(offset).take(64),
       ).trimLeft().toLowerCase();
@@ -930,39 +1178,135 @@ class TempTrackCache implements TempTrackCacheInterface {
         case 'audio/flac':
           return '.flac';
         case 'audio/mp4':
-          return '.m4a';
+          return _hasValidAudioFtypBrand(header) ? '.m4a' : null;
         case 'audio/mpeg':
+          final hasId3 =
+              header[0] == 0x49 && header[1] == 0x44 && header[2] == 0x33;
+          if (!hasId3 && !_hasValidMpegFrameHeader(header)) {
+            return null;
+          }
           return '.mp3';
         case 'audio/aac':
-          return '.aac';
+          return _hasValidAdtsHeader(header) ? '.aac' : null;
         case 'audio/wav':
           return '.wav';
         case 'audio/webm':
-          return '.webm';
+          return _hasValidWebmDocType(header) ? '.webm' : null;
         case 'audio/ogg':
           final asciiHeader = String.fromCharCodes(header.take(96));
           if (asciiHeader.contains('OpusHead')) return '.opus';
           return normalizedDeclared == '.opus' ? '.opus' : '.ogg';
       }
 
-      // AIFF ("FORM")
+      // AIFF / AIFC ("FORM" ... "AIFF" | "AIFC")
       if (header[0] == 0x46 &&
           header[1] == 0x4F &&
           header[2] == 0x52 &&
-          header[3] == 0x4D) {
+          header[3] == 0x4D &&
+          header.length >= 12 &&
+          header[8] == 0x41 &&
+          header[9] == 0x49 &&
+          header[10] == 0x46 &&
+          (header[11] == 0x46 || header[11] == 0x43)) {
         return '.aiff';
       }
-      // ASF / WMA GUID header (30 26 B2 75)
-      if (header[0] == 0x30 &&
-          header[1] == 0x26 &&
-          header[2] == 0xB2 &&
-          header[3] == 0x75) {
-        return '.wma';
+      // Full 16-byte ASF / WMA Header Object GUID
+      if (header.length >= _asfHeaderGuid.length) {
+        var matchesGuid = true;
+        for (var i = 0; i < _asfHeaderGuid.length; i++) {
+          if (header[i] != _asfHeaderGuid[i]) {
+            matchesGuid = false;
+            break;
+          }
+        }
+        if (matchesGuid) return '.wma';
       }
       return null;
     } catch (_) {
       return null;
     }
+  }
+
+  static bool _hasValidMpegFrameHeader(List<int> header) {
+    if (header.length < 4) return false;
+    final b0 = header[0];
+    final b1 = header[1];
+    final b2 = header[2];
+    if (b0 != 0xFF || (b1 & 0xE0) != 0xE0) return false;
+    final versionBits = (b1 >> 3) & 0x03; // 01 is reserved
+    final layerBits = (b1 >> 1) & 0x03; // 00 is reserved
+    final bitrateIndex = (b2 >> 4) & 0x0F; // 0000 free, 1111 invalid
+    final sampleRateIndex = (b2 >> 2) & 0x03; // 11 reserved
+    return versionBits != 0x01 &&
+        layerBits != 0x00 &&
+        bitrateIndex != 0x00 &&
+        bitrateIndex != 0x0F &&
+        sampleRateIndex != 0x03;
+  }
+
+  static bool _hasValidAdtsHeader(List<int> header) {
+    if (header.length < 7) return false;
+    final b0 = header[0];
+    final b1 = header[1];
+    final b2 = header[2];
+    if (b0 != 0xFF || (b1 & 0xF6) != 0xF0) return false;
+    final samplingFreqIndex = (b2 >> 2) & 0x0F; // 13-15 reserved
+    return samplingFreqIndex <= 12;
+  }
+
+  static bool _hasValidAudioFtypBrand(List<int> header) {
+    if (header.length < 12) return false;
+    final boxSize =
+        (header[0] << 24) | (header[1] << 16) | (header[2] << 8) | header[3];
+    final end = boxSize >= 16 && boxSize < header.length
+        ? boxSize
+        : header.length;
+    const rejectedImageBrands = <String>{
+      'heic',
+      'heix',
+      'hevc',
+      'hevx',
+      'heim',
+      'heis',
+      'hevm',
+      'hevs',
+      'mif1',
+      'msf1',
+      'avif',
+      'avis',
+    };
+    const audioCompatibleBrands = <String>{
+      'm4a ',
+      'm4b ',
+      'm4p ',
+      'mp41',
+      'mp42',
+      'isom',
+      'iso2',
+      'iso5',
+      'iso6',
+      'dash',
+      'qt  ',
+      'f4a ',
+    };
+    String brandAt(int start) =>
+        String.fromCharCodes(header.sublist(start, start + 4)).toLowerCase();
+
+    final major = brandAt(8);
+    if (rejectedImageBrands.contains(major)) return false;
+    if (audioCompatibleBrands.contains(major)) return true;
+
+    for (var offset = 16; offset + 4 <= end; offset += 4) {
+      final compat = brandAt(offset);
+      if (rejectedImageBrands.contains(compat)) return false;
+      if (audioCompatibleBrands.contains(compat)) return true;
+    }
+    return false;
+  }
+
+  static bool _hasValidWebmDocType(List<int> header) {
+    final ascii = String.fromCharCodes(header.take(128)).toLowerCase();
+    return ascii.contains('webm') || ascii.contains('matroska');
   }
 
   /// Validates that [file] is non-empty (>= 4 KB), not an HTML/XML/JSON/M3U8

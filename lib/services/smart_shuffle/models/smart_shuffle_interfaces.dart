@@ -14,7 +14,8 @@ abstract interface class SmartShuffleBrainInterface {
   });
 
   /// Scores and selects the next [count] candidates given the current track,
-  /// recent session history, and tracks already queued.
+  /// recent session history (**oldest-first** order, matching
+  /// `MusicPlayerService` playback history), and tracks already queued.
   ///
   /// When [config.aiProvider] is [AiProviderType.none] or no API key is set,
   /// or when an AI call fails/times out, implementations must fall back cleanly

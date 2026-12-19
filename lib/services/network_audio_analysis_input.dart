@@ -23,6 +23,7 @@ class NetworkAudioAnalysisInput {
   final _readers = <StreamIterator<List<int>>>{};
   int _generation = 0;
 
+  static const _maxAudioBytes = 512 * 1024 * 1024;
   static bool isNetwork(String source) => source.startsWith('network://');
 
   /// Cancels only transfers owned by this analyser, leaving playback intact.
@@ -100,9 +101,13 @@ class NetworkAudioAnalysisInput {
       checkpoint();
       directory = await root.createTemp('network-analysis-');
       checkpoint();
-      final name = Uri.parse(source).pathSegments.last;
+      final segments = Uri.parse(source).pathSegments;
+      final name = segments.isEmpty ? '' : segments.last;
       final file = File(p.join(directory.path, 'audio${p.extension(name)}'));
       var received = 0;
+      if (length > _maxAudioBytes) {
+        throw const HttpException('Network audio file exceeds size limit');
+      }
       final sink = await file.open(mode: FileMode.write);
       final reader = StreamIterator(response);
       _readers.add(reader);
@@ -111,8 +116,11 @@ class NetworkAudioAnalysisInput {
         while (await reader.moveNext().timeout(timeout)) {
           checkpoint();
           final chunk = reader.current;
-          await sink.writeFrom(chunk);
           received += chunk.length;
+          if (received > _maxAudioBytes) {
+            throw const HttpException('Network audio file exceeds size limit');
+          }
+          await sink.writeFrom(chunk);
         }
       } finally {
         _readers.remove(reader);

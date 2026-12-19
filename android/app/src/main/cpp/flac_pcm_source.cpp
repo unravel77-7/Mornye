@@ -16,6 +16,7 @@ void FlacPcmSource::DeleteDecoder::operator()(FLAC__StreamDecoder *value) const 
 }
 
 bool FlacPcmSource::open(const char *path, std::string *errorOut) {
+    std::lock_guard<std::mutex> lock(mutex);
     decoder.reset(FLAC__stream_decoder_new());
     if (!decoder) return fail(errorOut, "Cannot allocate FLAC decoder");
     if (FLAC__stream_decoder_init_file(decoder.get(), path, write, metadata, error, this) !=
@@ -73,6 +74,7 @@ void FlacPcmSource::error(const FLAC__StreamDecoder *, FLAC__StreamDecoderErrorS
 
 bool FlacPcmSource::read(
     uint8_t *output, size_t capacity, int outputBits, size_t *bytesRead, std::string *errorOut) {
+    std::lock_guard<std::mutex> lock(mutex);
     if (bytesRead) *bytesRead = 0;
     if (outputBits < bits || (outputBits != 16 && outputBits != 24 && outputBits != 32)) {
         return fail(errorOut, "FLAC output would reduce precision");
@@ -112,18 +114,20 @@ bool FlacPcmSource::read(
 }
 
 bool FlacPcmSource::seek(uint64_t sample, std::string *errorOut) {
+    std::lock_guard<std::mutex> lock(mutex);
     if (samples > 0) sample = std::min(sample, samples);
     block.clear();
     offset = 0;
     failure = nullptr;
-    position = sample;
-    end = samples > 0 && sample == samples;
-    if (!end) {
+    const bool atEnd = samples > 0 && sample == samples;
+    if (!atEnd) {
         // libFLAC returns the partial target block through write(), preserving
         // the first requested sample even for seeks between frame boundaries.
         if (!FLAC__stream_decoder_seek_absolute(decoder.get(), sample) || failure) {
             return fail(errorOut, failure ? failure : "FLAC seek failed");
         }
     }
+    position = sample;
+    end = atEnd;
     return true;
 }

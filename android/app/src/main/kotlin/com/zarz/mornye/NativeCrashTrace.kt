@@ -85,8 +85,9 @@ internal object NativeCrashTrace {
         while (offset < bytes.size) {
             try {
                 val tag = varint()
-                val key = (tag ushr 3).toInt()
-                require(key > 0) { "Invalid tombstone field" }
+                val rawKey = tag ushr 3
+                require(rawKey in 1L..Int.MAX_VALUE.toLong()) { "Invalid tombstone field" }
+                val key = rawKey.toInt()
                 var value: Any? = null
                 when ((tag and 7).toInt()) {
                     0 -> value = varint()
@@ -105,6 +106,8 @@ internal object NativeCrashTrace {
             } catch (_: IllegalArgumentException) {
                 // A bounded read can end midway through an unrelated memory
                 // dump. Keep complete diagnostic fields preceding that dump.
+                break
+            } catch (_: IllegalStateException) {
                 break
             }
         }

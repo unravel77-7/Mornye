@@ -10,17 +10,28 @@ internal class ExtensionAuthCallbacks {
 
     private val pending = linkedSetOf<Callback>()
     private val processing = Mutex()
+    private val maxPendingCallbacks = 64
 
     fun offer(uri: Uri): Boolean {
         if (!uri.scheme.equals("mornye", ignoreCase = true)) return false
         val host = uri.host.orEmpty().lowercase(java.util.Locale.US)
         val grant = host == "session-grant"
         if (!grant && host != "callback" && host != "spotify-callback") return false
-        val state = uri.getQueryParameter("state")?.trim().orEmpty()
-        val code = (if (grant) uri.getQueryParameter("grant") ?: uri.getQueryParameter("code")
+        val state = try { uri.getQueryParameter("state")?.trim().orEmpty() } catch (_: UnsupportedOperationException) { return false }
+        val code = try {
+            (if (grant) uri.getQueryParameter("grant") ?: uri.getQueryParameter("code")
             else uri.getQueryParameter("code"))?.trim().orEmpty()
+        } catch (_: UnsupportedOperationException) {
+            return false
+        }
         if (state.isEmpty() || code.isEmpty() || state.length > 4096 || code.length > 16384) return false
-        synchronized(pending) { pending.add(Callback(state, code, grant)) }
+        synchronized(pending) {
+            val callback = Callback(state, code, grant)
+            if (callback !in pending && pending.size >= maxPendingCallbacks) {
+                pending.firstOrNull()?.let { pending.remove(it) }
+            }
+            pending.add(callback)
+        }
         return true
     }
 

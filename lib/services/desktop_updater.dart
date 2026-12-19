@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:mornye/services/native_file_hash.dart';
 import 'package:mornye/services/update_checker.dart';
 import 'package:mornye/utils/logger.dart';
@@ -23,6 +23,9 @@ class DesktopUpdateException implements Exception {
 /// the running build was installed (see [UpdateInstallKind]).
 class DesktopUpdater {
   static const _streamIdleTimeout = Duration(seconds: 60);
+  static const _maxDownloadBytes = 500 * 1024 * 1024;
+  static const _maxChecksumsBytes = 1024 * 1024;
+  static const _maxRedirects = 5;
   static final _sha256Pattern = RegExp(r'^[a-f0-9]{64}$');
   static final _safeName = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
 
@@ -46,19 +49,27 @@ class DesktopUpdater {
     final checksumsUrl = info.checksumsUrl;
     if (checksumsUrl != null) {
       final uri = Uri.tryParse(checksumsUrl);
-      if (uri == null || uri.scheme != 'https') {
-        throw const DesktopUpdateException('SHA256SUMS.txt is not HTTPS');
+      if (!UpdateChecker.isAllowedDownloadUri(uri)) {
+        throw const DesktopUpdateException(
+          'SHA256SUMS.txt URL is not an allowed GitHub HTTPS URL',
+        );
       }
-      final response = await client
-          .get(uri)
-          .timeout(const Duration(seconds: 30));
+      final response = await _sendWithPinnedRedirects(client, uri!);
       if (response.statusCode != 200) {
+        await response.stream.drain<void>();
         throw DesktopUpdateException(
           'SHA256SUMS.txt returned ${response.statusCode}',
         );
       }
+      final checksumBytes = <int>[];
+      await for (final chunk in response.stream.timeout(_streamIdleTimeout)) {
+        if (checksumBytes.length + chunk.length > _maxChecksumsBytes) {
+          throw const DesktopUpdateException('SHA256SUMS.txt is too large');
+        }
+        checksumBytes.addAll(chunk);
+      }
       fromChecksums = UpdateChecker.sha256FromChecksums(
-        response.body,
+        String.fromCharCodes(checksumBytes),
         assetName,
       );
       if (fromChecksums == null) {
@@ -88,8 +99,10 @@ class DesktopUpdater {
   }) async {
     final assetName = info.assetName ?? '';
     final uri = Uri.tryParse(info.assetUrl ?? '');
-    if (!info.hasDesktopPackage || uri == null || uri.scheme != 'https') {
-      throw const DesktopUpdateException('No HTTPS package to download');
+    if (!info.hasDesktopPackage || !UpdateChecker.isAllowedDownloadUri(uri)) {
+      throw const DesktopUpdateException(
+        'No allowed GitHub HTTPS package to download',
+      );
     }
     if (!_safeName.hasMatch(assetName) || p.basename(assetName) != assetName) {
       throw DesktopUpdateException('Unsafe package name: $assetName');
@@ -103,28 +116,32 @@ class DesktopUpdater {
       final expected = await expectedSha256(info, client);
       final directory =
           _downloadDirectory ??
-          Directory(
-            p.join((await getTemporaryDirectory()).path, 'mornye-update'),
-          );
+          await Directory.systemTemp.createTemp('mornye-update-');
       await directory.create(recursive: true);
       final target = File(p.join(directory.path, assetName));
       partFile = File('${target.path}.part');
 
-      final response = await client
-          .send(http.Request('GET', uri))
-          .timeout(const Duration(seconds: 30));
+      final response = await _sendWithPinnedRedirects(client, uri!);
       if (response.statusCode != 200) {
+        await response.stream.drain<void>();
         throw DesktopUpdateException(
           'Download returned ${response.statusCode}',
         );
       }
       final total = response.contentLength ?? 0;
+      if (total > _maxDownloadBytes) {
+        await response.stream.drain<void>();
+        throw DesktopUpdateException('Package exceeds max size: $total bytes');
+      }
       sink = partFile.openWrite();
       var received = 0;
       onProgress?.call(received, total);
       await for (final chunk in response.stream.timeout(_streamIdleTimeout)) {
-        sink.add(chunk);
         received += chunk.length;
+        if (received > _maxDownloadBytes) {
+          throw const DesktopUpdateException('Package exceeded max size');
+        }
+        sink.add(chunk);
         onProgress?.call(received, total);
       }
       await sink.flush();
@@ -138,7 +155,6 @@ class DesktopUpdater {
       if (actual != expected) {
         throw const DesktopUpdateException('SHA-256 verification failed');
       }
-      if (await target.exists()) await target.delete();
       final verified = await partFile.rename(target.path);
       _log.i('Downloaded verified update to ${verified.path}');
       return verified;
@@ -154,6 +170,36 @@ class DesktopUpdater {
     } finally {
       if (ownedClient) client.close();
     }
+  }
+
+  Future<http.StreamedResponse> _sendWithPinnedRedirects(
+    http.Client client,
+    Uri initialUri,
+  ) async {
+    var current = initialUri;
+    for (var hop = 0; hop <= _maxRedirects; hop++) {
+      final request = http.Request('GET', current)..followRedirects = false;
+      final response = await client
+          .send(request)
+          .timeout(const Duration(seconds: 30));
+      final location = response.headers['location'];
+      if (response.statusCode >= 300 &&
+          response.statusCode < 400 &&
+          location != null &&
+          location.isNotEmpty) {
+        await response.stream.drain<void>();
+        final next = current.resolve(location);
+        if (!UpdateChecker.isAllowedDownloadUri(next)) {
+          throw DesktopUpdateException(
+            'Refusing redirect to disallowed URL: $next',
+          );
+        }
+        current = next;
+        continue;
+      }
+      return response;
+    }
+    throw const DesktopUpdateException('Too many redirects');
   }
 
   /// Windows: starts the Inno Setup installer silently; it closes this app,
@@ -186,8 +232,9 @@ class DesktopUpdater {
     if (!p.isAbsolute(appImagePath) || !await target.exists()) {
       throw DesktopUpdateException('AppImage not found: $appImagePath');
     }
+    final nonce = Random.secure().nextInt(1 << 32).toRadixString(16);
     final staging = File(
-      p.join(target.parent.path, '.${p.basename(appImagePath)}.update'),
+      p.join(target.parent.path, '.${p.basename(appImagePath)}.$nonce.update'),
     );
     try {
       await downloaded.copy(staging.path);

@@ -50,10 +50,8 @@ internal fun NativeDownloadFinalizer.publishDeferredSafOutput(
     }
 
     val finalName = desiredFileName(input, state, outputFile.extension)
-    val treeUri = input.result.optString("saf_tree_uri", "")
-        .ifBlank { input.request.optString("saf_tree_uri", "") }
-    val relativeDir = input.result.optString("saf_relative_dir", "")
-        .ifBlank { input.request.optString("saf_relative_dir", "") }
+    val treeUri = input.request.optString("saf_tree_uri", "")
+    val relativeDir = input.request.optString("saf_relative_dir", "")
     val mimeType = mimeTypeForExt(outputFile.extension)
     val preserveQualityVariant = input.request.optBoolean("allow_quality_variant", false)
     val qualityLabel = qualityVariantFilenameLabel(state).orEmpty()
@@ -135,10 +133,8 @@ internal fun NativeDownloadFinalizer.publishPendingDeferredExternalLrc(
 ) {
     val lrc = state.pendingExternalLrc ?: return
     val fileName = state.pendingExternalLrcFileName ?: return
-    val treeUri = input.result.optString("saf_tree_uri", "")
-        .ifBlank { input.request.optString("saf_tree_uri", "") }
-    val relativeDir = input.result.optString("saf_relative_dir", "")
-        .ifBlank { input.request.optString("saf_relative_dir", "") }
+    val treeUri = input.request.optString("saf_tree_uri", "")
+    val relativeDir = input.request.optString("saf_relative_dir", "")
     val temp = File(context.cacheDir, "native_lrc_${System.nanoTime()}.lrc")
     try {
         temp.writeText(lrc)

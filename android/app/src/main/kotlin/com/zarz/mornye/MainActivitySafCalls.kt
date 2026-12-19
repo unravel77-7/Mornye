@@ -220,11 +220,18 @@ internal suspend fun MainActivity.handleSafCreateFromPath(call: MethodCall, resu
         val createdNew = existing == null
         val doc = SafDownloadHandler.createOrReuseDocumentFile(this@handleSafCreateFromPath, dir, mimeType, fileName)
             ?: return@withContext null
-        if (!writeUriFromPath(doc.uri, srcPath)) {
-            if (createdNew) {
-                doc.delete()
+        try {
+            if (!writeUriFromPath(doc.uri, srcPath)) {
+                if (createdNew) {
+                    doc.delete()
+                }
+                return@withContext null
             }
-            return@withContext null
+        } catch (e: Exception) {
+            if (createdNew) {
+                runCatching { doc.delete() }
+            }
+            throw e
         }
         doc.uri.toString()
     }
@@ -390,7 +397,7 @@ internal suspend fun MainActivity.handleWriteSafSidecarLrc(call: MethodCall, res
                 """{"success":false,"error":"Failed to write LRC sidecar"}"""
             }
         } catch (e: Exception) {
-            """{"success":false,"error":"${e.message?.replace("\"", "'")}"}"""
+            """{"success":false,"error":${JSONObject.quote(e.message ?: "unknown")}}"""
         }
     }
     result.success(response)

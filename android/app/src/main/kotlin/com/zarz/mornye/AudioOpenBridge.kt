@@ -22,6 +22,7 @@ internal object AudioOpenBridge {
     private var ready = false
     private val pending = ArrayDeque<List<Map<String, String>>>()
     private const val CONSUMED = "com.zarz.mornye.audio_open_consumed"
+    private const val MAX_IMPORT_BYTES = 2L * 1024L * 1024L * 1024L
 
     fun attach(value: BinaryMessenger) {
         if (messenger === value) return
@@ -49,12 +50,29 @@ internal object AudioOpenBridge {
         }
         val mime = intent.type?.lowercase().orEmpty()
         if (!mime.startsWith("audio/") && mime != "application/ogg" && mime != "application/x-flac") return
+        val ownFileProviderAuthority = "${context.packageName}.fileprovider"
+        val privateRoots = listOfNotNull(
+            context.applicationInfo.dataDir?.let { File(it) },
+            context.cacheDir,
+            context.filesDir,
+        ).mapNotNull { runCatching { it.canonicalPath.trimEnd(File.separatorChar) + File.separator }.getOrNull() }
         val uris = when (intent.action) {
             Intent.ACTION_VIEW -> listOfNotNull(intent.data)
             Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
             Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
             else -> return
-        }.filter { it.scheme == "content" || it.scheme == "file" }.distinct()
+        }.filter { uri ->
+            when (uri.scheme?.lowercase()) {
+                "content" -> !uri.authority.equals(ownFileProviderAuthority, ignoreCase = true)
+                "file" -> {
+                    val path = uri.path.orEmpty()
+                    if (path.isBlank()) return@filter false
+                    val canonical = runCatching { File(path).canonicalPath }.getOrNull() ?: return@filter false
+                    privateRoots.none { canonical.startsWith(it) }
+                }
+                else -> false
+            }
+        }.distinct()
         if (uris.isEmpty()) return
         // Do not let receive_sharing_intent resolve the same documents to
         // inaccessible /storage paths or copy them synchronously on the UI thread.
@@ -96,9 +114,24 @@ internal object AudioOpenBridge {
             check(directory.mkdirs()) { "Could not create audio import directory" }
             val input = context.contentResolver.openInputStream(uri)
                 ?: error("The audio document is unavailable")
-            input.use { source -> target.outputStream().use { source.copyTo(it) } }
+            input.use { source ->
+                target.outputStream().use { out ->
+                    val buffer = ByteArray(256 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = source.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_IMPORT_BYTES) {
+                            throw IllegalStateException("Audio document exceeds maximum import size")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
         } catch (error: Exception) {
             target.delete()
+            if (directory.list().isNullOrEmpty()) directory.delete()
             android.util.Log.w("Mornye", "Could not import audio document", error)
         }
         // Missing targets reach Flutter's normal cannot-open feedback as well.

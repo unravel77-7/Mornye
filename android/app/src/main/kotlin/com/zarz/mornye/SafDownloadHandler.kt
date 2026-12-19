@@ -17,6 +17,7 @@ import java.util.Locale
 object SafDownloadHandler {
     private val safDirLock = Any()
     private const val MAX_SAF_DISPLAY_NAME_UTF8_BYTES = 180
+    private const val MAX_COPY_CONTENT_URI_BYTES = 2L * 1024L * 1024L * 1024L
 
     // Serializes the exists-check/create/write/publish sequence per target
     // file so concurrent downloads that sanitize to the same display name
@@ -148,9 +149,11 @@ object SafDownloadHandler {
                         .trim()
                         .let { forceFilenameExt(it.ifBlank { fileName }, actualExt) }
                     val reportedPath = respObj.optString("file_path", "").trim()
-                    if (reportedPath.isEmpty() || reportedPath.startsWith("/proc/self/fd/")) {
+                    if (reportedPath.isEmpty() || reportedPath.startsWith("/proc/self/fd/") ||
+                        !isWithinAllowedStaging(context, reportedPath, workingFile)
+                    ) {
                         respObj.put("file_path", workingFile.absolutePath)
-                    } else if (reportedPath != workingFile.absolutePath) {
+                    } else if (File(reportedPath).canonicalPath != workingFile.canonicalPath) {
                         workingFile.delete()
                     }
                     respObj.put("file_name", resolvedFileName)
@@ -214,7 +217,8 @@ object SafDownloadHandler {
                 val backendFilePath = respObj.optString("file_path", "")
                 val localFilePath = backendFilePath.takeIf {
                     it.isNotEmpty() && !it.startsWith("content://") &&
-                        !it.startsWith("/proc/self/fd/")
+                        !it.startsWith("/proc/self/fd/") &&
+                        isWithinAllowedStaging(context, it, workingFile)
                 } ?: workingFile?.absolutePath
                 if (localFilePath != null) {
                     try {
@@ -341,21 +345,46 @@ object SafDownloadHandler {
         return ".$name$suffix"
     }
 
+    private fun isWithinAllowedStaging(context: Context, candidatePath: String, workingFile: File?): Boolean {
+        return try {
+            val canonical = File(candidatePath).canonicalPath
+            if (workingFile != null && canonical == workingFile.canonicalPath) return true
+            val allowedRoots = listOf(
+                File(context.filesDir, "native-media-work"),
+                File(context.cacheDir, "native-media-work"),
+                context.cacheDir,
+            ).map { it.canonicalPath.trimEnd(File.separatorChar) + File.separator }
+            allowedRoots.any { canonical.startsWith(it) }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun copyContentUriToTemp(context: Context, uriStr: String): String? {
         var temp: File? = null
         return try {
             val uri = Uri.parse(uriStr)
-            val extension = DocumentFile.fromSingleUri(context, uri)
+            val rawSuffix = DocumentFile.fromSingleUri(context, uri)
                 ?.name
                 ?.substringAfterLast('.', "")
-                ?.takeIf { it.isNotBlank() }
-                ?.let { ".$it" }
-                ?: ".tmp"
+                ?.lowercase(Locale.ROOT)
+                ?.takeIf { Regex("^[a-z0-9]{1,10}$").matches(it) }
+            val extension = if (rawSuffix != null) ".$rawSuffix" else ".tmp"
             val createdTemp = createCoreBackend(context).createTemporaryMediaFile(context, "native_saf_", extension)
             temp = createdTemp
             context.contentResolver.openInputStream(uri)?.use { input ->
                 createdTemp.outputStream().use { output ->
-                    input.copyTo(output, bufferSize = 256 * 1024)
+                    val buffer = ByteArray(256 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_COPY_CONTENT_URI_BYTES) {
+                            throw IllegalStateException("SAF file exceeds maximum allowed size")
+                        }
+                        output.write(buffer, 0, read)
+                    }
                 }
             } ?: run {
                 createdTemp.delete()
@@ -443,27 +472,41 @@ object SafDownloadHandler {
             preservedSuffix,
         )
         val trace = PublishTrace()
-        return withSafNameLock(treeUriStr, safeRelativeDir, cleanName) {
-            trace.mark("lock_wait")
-            val treeUri = Uri.parse(treeUriStr)
-            val targetDir = ensureDocumentDir(context, treeUri, safeRelativeDir)
-                ?: return@withSafNameLock null
-            trace.mark("directory")
-            val selectedName = if (findSafChild(context, targetDir, cleanName) == null) {
-                cleanName
-            } else {
-                findAvailableFileName(context, targetDir, preferredVariant, preservedSuffix)
+        val firstName = if (cleanName.lowercase(Locale.ROOT) <= preferredVariant.lowercase(Locale.ROOT)) cleanName else preferredVariant
+        val secondName = if (firstName == cleanName) preferredVariant else cleanName
+        return withSafNameLock(treeUriStr, safeRelativeDir, firstName) {
+            val runLocked: () -> UniqueWriteResult? = {
+                trace.mark("lock_wait")
+                val treeUri = Uri.parse(treeUriStr)
+                val targetDir = ensureDocumentDir(context, treeUri, safeRelativeDir)
+                    ?: null
+                if (targetDir == null) {
+                    null
+                } else {
+                    trace.mark("directory")
+                    val selectedName = if (findSafChild(context, targetDir, cleanName) == null) {
+                        cleanName
+                    } else {
+                        findAvailableFileName(context, targetDir, preferredVariant, preservedSuffix)
+                    }
+                    trace.mark("existing_check")
+                    val uri = writeFileToSafLocked(
+                        context,
+                        targetDir,
+                        selectedName,
+                        mimeType,
+                        srcPath,
+                        trace,
+                    )
+                    if (uri == null) null
+                    else UniqueWriteResult(uri = uri, fileName = selectedName, publishTimingsMs = trace.finish())
+                }
             }
-            trace.mark("existing_check")
-            val uri = writeFileToSafLocked(
-                context,
-                targetDir,
-                selectedName,
-                mimeType,
-                srcPath,
-                trace,
-            ) ?: return@withSafNameLock null
-            UniqueWriteResult(uri = uri, fileName = selectedName, publishTimingsMs = trace.finish())
+            if (firstName.equals(secondName, ignoreCase = true)) {
+                runLocked()
+            } else {
+                withSafNameLock(treeUriStr, safeRelativeDir, secondName, runLocked)
+            }
         }
     }
 

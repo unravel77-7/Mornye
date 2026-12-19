@@ -1,10 +1,14 @@
 use super::protocol::{self, Record};
 use crate::manifest::SignedSession;
+use crate::storage::{self, StorageMasterKey};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use zeroize::Zeroizing;
+
+const ENCRYPTED_PREFIX: &[u8] = b"MORNYE-SS-V1\0";
 
 #[derive(Default)]
 pub struct RuntimeHints {
@@ -95,10 +99,17 @@ fn normalize_hint(value: &str) -> String {
 pub struct RecordStore {
     path: PathBuf,
     config: SignedSession,
+    extension_id: String,
+    master_key: Option<Arc<StorageMasterKey>>,
 }
 
 impl RecordStore {
-    pub fn open(root: &Path, config: &SignedSession) -> Result<Self, String> {
+    pub fn open(
+        root: &Path,
+        extension_id: &str,
+        config: &SignedSession,
+        master_key: Option<Arc<StorageMasterKey>>,
+    ) -> Result<Self, String> {
         let directory = root.join("signed_sessions");
         if directory
             .symlink_metadata()
@@ -118,8 +129,10 @@ impl RecordStore {
             .map_err(|error| error.to_string())?;
         let directory = fs::canonicalize(directory).map_err(|error| error.to_string())?;
         Ok(Self {
-            path: directory.join(protocol::filename(config)?),
+            path: directory.join(protocol::filename(extension_id, config)?),
             config: config.clone(),
+            extension_id: extension_id.trim().to_owned(),
+            master_key,
         })
     }
 
@@ -127,23 +140,36 @@ impl RecordStore {
         &self.path
     }
 
-    /// Call while holding this scope's coordinator lock. Preserve the legacy
-    /// private JSON record format.
+    /// Call while holding this scope's coordinator lock. Decrypts records
+    /// sealed with the master key and migrates legacy plaintext JSON on read.
     pub fn load(&self, hints: &RuntimeHints) -> Result<Record, String> {
+        let mut changed = false;
         let mut record = match fs::symlink_metadata(&self.path) {
             Ok(metadata) => {
                 if !metadata.is_file() || metadata.len() > 1024 * 1024 {
                     return Err("invalid signed session file".into());
                 }
-                let bytes =
+                let raw =
                     Zeroizing::new(fs::read(&self.path).map_err(|error| error.to_string())?);
-                Record::decode(&bytes)
+                let plaintext = if let Some(ciphertext) = raw.strip_prefix(ENCRYPTED_PREFIX) {
+                    let master_key = self
+                        .master_key
+                        .as_ref()
+                        .ok_or("signed session master key unavailable")?;
+                    let key = master_key.derive(&self.extension_id, "signed_session");
+                    storage::decrypt(ciphertext, &key).map_err(|error| error.to_string())?
+                } else {
+                    if self.master_key.is_some() {
+                        changed = true;
+                    }
+                    raw
+                };
+                Record::decode(&plaintext)
                     .map_err(|error| format!("invalid signed session record: {error}"))?
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Record::default(),
             Err(error) => return Err(error.to_string()),
         };
-        let mut changed = false;
         if record.install_id.trim().is_empty() {
             record.install_id = hints.get(&self.path).to_owned();
             if record.install_id.is_empty() {
@@ -161,8 +187,19 @@ impl RecordStore {
     }
 
     pub fn save(&self, record: &Record) -> Result<(), String> {
-        let bytes =
+        let plaintext =
             Zeroizing::new(serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?);
+        let bytes = if let Some(master_key) = &self.master_key {
+            let key = master_key.derive(&self.extension_id, "signed_session");
+            let ciphertext =
+                storage::encrypt(&plaintext, &key).map_err(|error| error.to_string())?;
+            let mut sealed = Vec::with_capacity(ENCRYPTED_PREFIX.len() + ciphertext.len());
+            sealed.extend_from_slice(ENCRYPTED_PREFIX);
+            sealed.extend_from_slice(&ciphertext);
+            sealed
+        } else {
+            plaintext.to_vec()
+        };
         crate::storage::atomic_write(&self.path, &bytes).map_err(|error| error.to_string())
     }
 }

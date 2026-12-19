@@ -32,9 +32,32 @@ class OpenHttpException implements Exception {
   @override
   String toString() {
     final status = statusCode == null ? '' : ' $statusCode';
-    final where = url == null ? '' : ' $url';
+    final where = url == null ? '' : ' ${_redactUri(url!)}';
     final detail = message == null ? '' : ': $message';
     return 'OpenHttpException(${kind.name}$status$where$detail)';
+  }
+
+  static String _redactUri(Uri uri) {
+    final redacted = uri.hasQuery
+        ? uri.replace(
+            userInfo: '',
+            queryParameters: {
+              for (final entry in uri.queryParameters.entries)
+                entry.key: _sensitiveQueryKey(entry.key) ? '***' : entry.value,
+            },
+          )
+        : uri.replace(userInfo: '');
+    return redacted.toString();
+  }
+
+  static bool _sensitiveQueryKey(String key) {
+    final lower = key.toLowerCase();
+    return lower.contains('token') ||
+        lower.contains('key') ||
+        lower.contains('sig') ||
+        lower.contains('auth') ||
+        lower.contains('secret') ||
+        lower.contains('pass');
   }
 }
 
@@ -300,7 +323,11 @@ class OpenHttp {
         );
       }
       if (response.statusCode == 303 && verb != 'HEAD') verb = 'GET';
-      if (next.host != current.host) {
+      final stripAuth =
+          next.host.toLowerCase() != current.host.toLowerCase() ||
+          next.port != current.port ||
+          (current.scheme == 'https' && next.scheme != 'https');
+      if (stripAuth) {
         sent = {
           for (final entry in sent.entries)
             if (entry.key.toLowerCase() != 'authorization')
@@ -455,7 +482,12 @@ class OpenHttp {
     put('User-Agent', userAgent);
     put('Accept', '*/*');
     if (url.userInfo.isNotEmpty) {
-      final credentials = Uri.decodeComponent(url.userInfo);
+      String credentials;
+      try {
+        credentials = Uri.decodeComponent(url.userInfo);
+      } on ArgumentError {
+        credentials = url.userInfo;
+      }
       put('Authorization', 'Basic ${base64.encode(utf8.encode(credentials))}');
     }
     for (final entry in headers.entries) {
@@ -484,6 +516,7 @@ class _ResponseReader {
   );
 
   static const _maxHead = 64 << 10;
+  static const _maxInterimResponses = 5;
 
   final Socket _socket;
   final Uri _url;
@@ -496,6 +529,7 @@ class _ResponseReader {
   StreamController<List<int>>? _body;
   _BodyDecoder? _decoder;
   Timer? _timer;
+  int _interimCount = 0;
   bool _ended = false;
 
   Future<OpenHttpResponse> start() {
@@ -522,56 +556,72 @@ class _ResponseReader {
       return;
     }
     _headBytes.add(data);
-    final bytes = _headBytes.toBytes();
-    final end = _headEnd(bytes);
-    if (end == null) {
-      if (bytes.length > _maxHead) {
-        _failHead(const OpenHttpException(OpenHttpFailure.badResponse));
+    while (true) {
+      final bytes = _headBytes.toBytes();
+      final end = _headEnd(bytes);
+      if (end == null) {
+        if (bytes.length > _maxHead) {
+          _failHead(const OpenHttpException(OpenHttpFailure.badResponse));
+        }
+        return;
       }
-      return;
-    }
-    final parsed = _parseHead(latin1.decode(bytes.sublist(0, end.$1)));
-    if (parsed == null) {
-      _failHead(
-        OpenHttpException(
-          OpenHttpFailure.badResponse,
-          url: _url,
-          message: 'not an HTTP response',
+      final parsed = _parseHead(latin1.decode(bytes.sublist(0, end.$1)));
+      if (parsed == null) {
+        _failHead(
+          OpenHttpException(
+            OpenHttpFailure.badResponse,
+            url: _url,
+            message: 'not an HTTP response',
+          ),
+        );
+        return;
+      }
+      final rest = Uint8List.sublistView(bytes, end.$2);
+      if (parsed.status >= 100 && parsed.status < 200 && parsed.status != 101) {
+        // An interim answer: the real head follows.
+        _interimCount++;
+        if (_interimCount > _maxInterimResponses) {
+          _failHead(
+            OpenHttpException(
+              OpenHttpFailure.badResponse,
+              url: _url,
+              message: 'too many interim responses',
+            ),
+          );
+          return;
+        }
+        final remaining = Uint8List.fromList(rest);
+        _headBytes.clear();
+        if (remaining.isEmpty) return;
+        _headBytes.add(remaining);
+        continue;
+      }
+      _decoder = _decoderFor(parsed.status, parsed.headers);
+      _body = StreamController<List<int>>(
+        onListen: _resume,
+        onPause: _pause,
+        onResume: _resume,
+        onCancel: _shutdown,
+      );
+      _subscription.pause();
+      _timer?.cancel();
+      _head.complete(
+        OpenHttpResponse(
+          statusCode: parsed.status,
+          reasonPhrase: parsed.reason,
+          headers: parsed.headers,
+          body: _body!.stream,
+          finalUrl: _url,
+          isIcy: parsed.icy,
+          onClose: _shutdown,
         ),
       );
+      if (rest.isNotEmpty) {
+        _feed(Uint8List.fromList(rest));
+      } else if (_decoder!.canEnd && _decoder is! _UntilClose) {
+        _finish();
+      }
       return;
-    }
-    final rest = Uint8List.sublistView(bytes, end.$2);
-    if (parsed.status >= 100 && parsed.status < 200 && parsed.status != 101) {
-      // An interim answer: the real head follows.
-      _headBytes.clear();
-      if (rest.isNotEmpty) _onData(Uint8List.fromList(rest));
-      return;
-    }
-    _decoder = _decoderFor(parsed.status, parsed.headers);
-    _body = StreamController<List<int>>(
-      onListen: _resume,
-      onPause: _pause,
-      onResume: _resume,
-      onCancel: _shutdown,
-    );
-    _subscription.pause();
-    _timer?.cancel();
-    _head.complete(
-      OpenHttpResponse(
-        statusCode: parsed.status,
-        reasonPhrase: parsed.reason,
-        headers: parsed.headers,
-        body: _body!.stream,
-        finalUrl: _url,
-        isIcy: parsed.icy,
-        onClose: _shutdown,
-      ),
-    );
-    if (rest.isNotEmpty) {
-      _feed(Uint8List.fromList(rest));
-    } else if (_decoder!.canEnd && _decoder is! _UntilClose) {
-      _finish();
     }
   }
 
@@ -774,9 +824,11 @@ class _Sized implements _BodyDecoder {
 enum _ChunkState { size, data, dataEnd, trailer, done }
 
 class _Chunked implements _BodyDecoder {
+  static const _maxTrailerLines = 64;
   var _state = _ChunkState.size;
   final _line = <int>[];
   var _remaining = 0;
+  var _trailerLines = 0;
 
   @override
   bool add(Uint8List data, void Function(Uint8List chunk) emit) {
@@ -823,6 +875,11 @@ class _Chunked implements _BodyDecoder {
           if (byte == 10) {
             if (_line.isEmpty) {
               _state = _ChunkState.done;
+            } else {
+              _trailerLines++;
+              if (_trailerLines > _maxTrailerLines) {
+                throw const FormatException('too many trailer lines');
+              }
             }
             _line.clear();
           } else if (byte != 13) {

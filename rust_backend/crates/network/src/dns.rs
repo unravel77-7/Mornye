@@ -62,7 +62,7 @@ impl Dns {
         self.lookup
             .lookup(hostname)
             .await
-            .is_ok_and(|addresses| addresses.into_iter().any(is_private_ip))
+            .map_or(true, |addresses| addresses.into_iter().any(is_private_ip))
     }
 
     pub(crate) fn new(

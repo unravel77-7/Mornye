@@ -192,28 +192,46 @@ class _MornyeQueuePanelRowState extends State<MornyeQueuePanelRow> {
                       if (widget.item.extras?['smartShuffle'] == true) ...[
                         const SizedBox(width: 4),
                         Consumer(
-                          builder: (context, ref, _) =>
-                              SmartShuffleQueueAccessory(
-                            isSmartSuggested: true,
-                            reason: widget.item.extras?['smartShuffleReason']
-                                ?.toString(),
-                            foregroundColor: marked
-                                ? Colors.white
-                                : widget.foreground.withValues(alpha: 0.72),
-                            badgeBackgroundColor: widget.foreground.withValues(
-                              alpha: 0.14,
-                            ),
-                            onNotInterested: () {
-                              unawaited(
-                                ref
-                                    .read(smartShuffleCoordinatorProvider)
-                                    .dismissMediaItem(widget.item),
-                              );
-                              ref
-                                  .read(musicPlayerControllerProvider)
-                                  .removeQueuedItem(widget.item);
-                            },
-                          ),
+                          builder: (context, ref, _) {
+                            final coordinator = ref.watch(
+                              smartShuffleCoordinatorProvider,
+                            );
+                            ref.watch(smartShuffleResolvingKeysProvider);
+                            return ValueListenableBuilder<Set<String>>(
+                              valueListenable: coordinator.cachedKeysNotifier,
+                              builder: (context, _, _) =>
+                                  SmartShuffleQueueAccessory(
+                                    isSmartSuggested: true,
+                                    isCached: coordinator.isMediaCached(
+                                      widget.item,
+                                    ),
+                                    isBuffering: coordinator.isMediaResolving(
+                                      widget.item,
+                                    ),
+                                    reason: widget
+                                        .item
+                                        .extras?['smartShuffleReason']
+                                        ?.toString(),
+                                    foregroundColor: marked
+                                        ? Colors.white
+                                        : widget.foreground.withValues(
+                                            alpha: 0.72,
+                                          ),
+                                    badgeBackgroundColor: widget.foreground
+                                        .withValues(alpha: 0.14),
+                                    onNotInterested: () {
+                                      unawaited(
+                                        coordinator.dismissMediaItem(
+                                          widget.item,
+                                        ),
+                                      );
+                                      ref
+                                          .read(musicPlayerControllerProvider)
+                                          .removeQueuedItem(widget.item);
+                                    },
+                                  ),
+                            );
+                          },
                         ),
                       ],
                       const SizedBox(width: 4),

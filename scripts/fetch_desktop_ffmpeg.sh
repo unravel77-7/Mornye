@@ -178,6 +178,14 @@ fetch_btbn() {
     echo "Error: $asset is not listed in the release checksums." >&2
     exit 1
   fi
+  if [[ -n "${MORNYE_FFMPEG_BTBN_SHA256:-}" ]]; then
+    if [[ "$checksum" != "$MORNYE_FFMPEG_BTBN_SHA256" ]]; then
+      echo "Error: $asset release checksum does not match MORNYE_FFMPEG_BTBN_SHA256." >&2
+      exit 1
+    fi
+  else
+    echo "Warning: using unpinned checksum from $BTBN_TAG/checksums.sha256; set MORNYE_FFMPEG_BTBN_SHA256 to pin." >&2
+  fi
   verify "$WORK_DIR/$asset" "$checksum"
 
   rm -rf "$WORK_DIR/extract"
@@ -208,12 +216,14 @@ fetch_btbn() {
       done
       # Keep FFmpeg's shared libraries private to lib/ffmpeg/ via $ORIGIN so
       # they never collide with the host system's libmpv / libav*.
-      if command -v patchelf >/dev/null 2>&1; then
-        patchelf --set-rpath '$ORIGIN' "$OUT_DIR/ffmpeg" "$OUT_DIR/ffprobe"
-        for lib in "$OUT_DIR"/lib*.so.*; do
-          [[ -f "$lib" && ! -L "$lib" ]] && patchelf --set-rpath '$ORIGIN' "$lib"
-        done
+      if ! command -v patchelf >/dev/null 2>&1; then
+        echo "Error: patchelf is required on Linux to rewrite FFmpeg RPATH to \$ORIGIN." >&2
+        exit 1
       fi
+      patchelf --set-rpath '$ORIGIN' "$OUT_DIR/ffmpeg" "$OUT_DIR/ffprobe"
+      for lib in "$OUT_DIR"/lib*.so.*; do
+        [[ -f "$lib" && ! -L "$lib" ]] && patchelf --set-rpath '$ORIGIN' "$lib"
+      done
     fi
   fi
   cp "$root/LICENSE.txt" "$OUT_DIR/LICENSE.txt"
@@ -350,7 +360,9 @@ build_macos_arch() {
       if [[ "$item" == *.dylib ]]; then
         install_name_tool -id "@rpath/$(basename "$item")" "$item"
       fi
-      while read -r dep _; do
+      while IFS= read -r dep_line; do
+        dep="${dep_line#"${dep_line%%[![:space:]]*}"}"
+        dep="${dep%% *}"
         case "$dep" in
           "$prefix"/lib/*)
             install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$item"

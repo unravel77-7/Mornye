@@ -34,7 +34,10 @@ class AppAnnouncementDialog extends StatelessWidget {
     }
 
     final uri = Uri.tryParse(ctaUrl);
-    if (uri == null) {
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
       _showCtaOpenFailed(context);
       return;
     }
@@ -70,10 +73,8 @@ class AppAnnouncementDialog extends StatelessWidget {
 
     // The notice can only be closed through an explicit affordance: never by
     // tapping the scrim or the system back button (handled by the barrier and
-    // PopScope below). Always keep at least one way out (the X). A
-    // non-dismissible announcement may omit the X only when it carries a CTA,
-    // so the user can never get permanently trapped.
-    final showCloseButton = announcement.dismissible || !announcement.hasCta;
+    // PopScope below). Always keep a dismiss option so users cannot be trapped.
+    const showCloseButton = true;
 
     // A Mornye computer shows an alert panel: Close and the link as push
     // buttons at the bottom right instead of an X in the corner.

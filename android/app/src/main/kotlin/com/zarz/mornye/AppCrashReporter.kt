@@ -127,7 +127,9 @@ internal object AppCrashReporter {
             val report = readJson("pending") ?: return
             if (report.optString("id") != id) return
             val prefs = context.getSharedPreferences("app_crash_reports", Context.MODE_PRIVATE)
-            check(prefs.edit().putLong("notified_at", report.optLong("timestamp")).commit())
+            if (!prefs.edit().putLong("notified_at", report.optLong("timestamp")).commit()) {
+                Log.w("AppCrashReporter", "Failed to persist crash report notified_at")
+            }
         }
     }
 
@@ -137,7 +139,9 @@ internal object AppCrashReporter {
             val report = readJson("pending") ?: return
             if (report.optString("id") != id) return
             val prefs = context.getSharedPreferences("app_crash_reports", Context.MODE_PRIVATE)
-            check(prefs.edit().putLong("dismissed_at", report.optLong("timestamp")).commit())
+            if (!prefs.edit().putLong("dismissed_at", report.optLong("timestamp")).commit()) {
+                Log.w("AppCrashReporter", "Failed to persist crash report dismissed_at")
+            }
             // Keep the latest report available in diagnostics after hiding the notice.
         }
     }

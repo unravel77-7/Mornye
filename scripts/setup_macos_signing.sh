@@ -19,6 +19,7 @@
 # outside Xcode (export it as MORNYE_CODE_SIGN_IDENTITY).
 
 set -euo pipefail
+umask 077
 
 CERT_NAME="Mornye Local Signing"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,10 +44,12 @@ EOF
 }
 
 create_certificate() {
-  local workdir password
+  local workdir password password_file
   workdir="$(mktemp -d)"
-  trap 'rm -rf "$workdir"' RETURN
+  trap 'rm -rf "$workdir"' EXIT
   password="$(openssl rand -hex 24)"
+  password_file="$workdir/p12-pass.txt"
+  printf '%s' "$password" > "$password_file"
 
   openssl req -x509 -newkey rsa:3072 -sha256 -days 3650 -nodes \
     -subj "/CN=$CERT_NAME" \
@@ -57,7 +60,7 @@ create_certificate() {
   # -legacy keeps the PKCS#12 readable by `security import`.
   openssl pkcs12 -export -legacy -name "$CERT_NAME" \
     -inkey "$workdir/key.pem" -in "$workdir/cert.pem" \
-    -out "$workdir/signing.p12" -passout "pass:$password"
+    -out "$workdir/signing.p12" -passout "file:$password_file"
 
   security import "$workdir/signing.p12" -k "$LOGIN_KEYCHAIN" \
     -P "$password" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
@@ -66,8 +69,10 @@ create_certificate() {
   chmod 700 "$EXPORT_DIR"
   cp "$workdir/signing.p12" "$EXPORT_DIR/signing.p12"
   cp "$workdir/cert.pem" "$EXPORT_DIR/certificate.pem"
-  printf '%s\n' "$password" > "$EXPORT_DIR/p12-password.txt"
+  cp "$password_file" "$EXPORT_DIR/p12-password.txt"
   chmod 600 "$EXPORT_DIR"/*
+  rm -rf "$workdir"
+  trap - EXIT
   echo "Exported the certificate for CI to $EXPORT_DIR (keep it private)." >&2
 }
 
@@ -76,6 +81,7 @@ import_for_ci() {
   local keychain_password p12
   keychain_password="$(openssl rand -hex 24)"
   p12="$RUNNER_TEMP/mornye-signing.p12"
+  trap 'rm -f "$p12"' EXIT
   printf '%s' "$MACOS_SIGNING_P12_BASE64" | base64 --decode > "$p12"
 
   security create-keychain -p "$keychain_password" "$keychain"
@@ -93,6 +99,7 @@ import_for_ci() {
   done < <(security list-keychains -d user)
   security list-keychains -d user -s "$keychain" "${existing[@]}"
   rm -f "$p12"
+  trap - EXIT
   identity_hash "$keychain"
 }
 

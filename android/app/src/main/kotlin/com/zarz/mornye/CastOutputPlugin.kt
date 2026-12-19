@@ -550,7 +550,11 @@ internal class CastOutputPlugin : FlutterPlugin, ActivityAware, EventChannel.Str
         setMulticast(false)
         // Closing the bridge ends its session and media server.
         mediaWorker.shutdown()
-        sessionWorker.execute { if (bridge.isInitialized()) bridge.value.close() }
+        if (!sessionWorker.isShutdown) {
+            runCatching {
+                sessionWorker.execute { if (bridge.isInitialized()) runCatching { bridge.value.close() } }
+            }
+        }
         sessionWorker.shutdown()
     }
 }

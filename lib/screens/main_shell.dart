@@ -523,6 +523,26 @@ class _MainShellState extends ConsumerState<MainShell>
       return;
     }
 
+    final mornyeLink = MornyeShareLink.tryParse(url);
+    if (mornyeLink != null) {
+      final query = mornyeLink.searchQuery;
+      if (query.isEmpty) return;
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      _onShellTabRequested(ShellTab.search);
+      _searchTabNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      ref.read(settingsProvider.notifier).setHasSearchedBefore();
+      showAppSnackBar(
+        context,
+        content: Text(context.l10n.loadingSharedLink),
+      );
+      await ref
+          .read(trackProvider.notifier)
+          .search(query, filterOverride: mornyeLink.kind);
+      return;
+    }
+
     Navigator.of(context).popUntil((route) => route.isFirst);
     _onShellTabRequested(ShellTab.search);
     _searchTabNavigatorKey.currentState?.popUntil((route) => route.isFirst);

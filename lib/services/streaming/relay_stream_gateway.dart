@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:mornye/services/media_kind.dart';
 import 'package:mornye/services/music_player_runtime.dart';
@@ -104,6 +106,10 @@ class RelayStreamGateway implements StreamGateway {
   /// the engine gets the address as it is (through the relay for http).
   @override
   Future<String> open(PlayableMedia media) async {
+    final parsed = Uri.tryParse(media.source.trim());
+    if (parsed != null && _isBlockedMetadataHost(parsed.host)) {
+      throw StreamOpenException(StreamOpenFailure.invalidUrl, url: parsed);
+    }
     final url = _webUrl(media.source);
     if (url == null) return media.source;
     switch (media.kind) {
@@ -137,8 +143,14 @@ class RelayStreamGateway implements StreamGateway {
 
   /// Reads what a station link is without starting a session.
   Future<StreamProbe> probe(Uri url) async {
+    final normalized = _webUrl(url.toString());
+    if (normalized == null) {
+      return FailedStreamProbe(
+        StreamOpenException(StreamOpenFailure.invalidUrl, url: url),
+      );
+    }
     try {
-      final inspection = await _resolver.inspect(url);
+      final inspection = await _resolver.inspect(normalized);
       final resource = inspection.resource;
       switch (resource.kind) {
         case StreamResourceKind.audio:
@@ -195,9 +207,30 @@ class RelayStreamGateway implements StreamGateway {
   static Uri? _webUrl(String source) {
     final url = Uri.tryParse(source.trim());
     if (url == null || url.host.isEmpty) return null;
+    if (_isBlockedMetadataHost(url.host)) return null;
     final scheme = url.scheme.toLowerCase();
     if (scheme == 'icy' || scheme == 'icyx') return url.replace(scheme: 'http');
     return scheme == 'http' || scheme == 'https' ? url : null;
+  }
+
+  /// Blocks cloud metadata, link-local, and unspecified addresses while
+  /// keeping LAN and loopback streams working.
+  static bool _isBlockedMetadataHost(String host) {
+    final lower = host.toLowerCase();
+    if (lower == 'metadata.google.internal') return true;
+    final address = InternetAddress.tryParse(host);
+    if (address == null) return false;
+    final raw = address.rawAddress;
+    if (address.type == InternetAddressType.IPv4 && raw.length == 4) {
+      // 0.0.0.0/8 (unspecified) and 169.254.0.0/16 (link-local / IMDS).
+      if (raw[0] == 0) return true;
+      if (raw[0] == 169 && raw[1] == 254) return true;
+    } else if (address.type == InternetAddressType.IPv6 && raw.length == 16) {
+      // :: (unspecified) and fe80::/10 (link-local).
+      if (raw.every((b) => b == 0)) return true;
+      if (raw[0] == 0xfe && (raw[1] & 0xc0) == 0x80) return true;
+    }
+    return false;
   }
 
   /// Where [url] leads after redirects: a `HEAD`, or a one-byte `GET` for

@@ -328,23 +328,23 @@ void main() {
     expect(await settings.exists(), isFalse);
   });
 
-  for (final failure in ['unkept', 'refused']) {
-    test(
-      'a secure store that cannot keep a key is not used ($failure)',
-      () async {
-        if (failure == 'unkept') {
-          ignoreWrites = true;
-        } else {
-          writeError = PlatformException(code: 'keystore_unavailable');
-        }
-        final key = (await ExtensionStorageService.prepare()).masterKey;
-        expect(await localKey().readAsString(), key);
-        expect(await ExtensionStorageService.hasRecoveryNotice(), isFalse);
-        ExtensionStorageService.resetForTesting();
-        expect((await ExtensionStorageService.prepare()).masterKey, key);
-      },
+  test('a secure store that silently drops writes falls back to local key', () async {
+    ignoreWrites = true;
+    final key = (await ExtensionStorageService.prepare()).masterKey;
+    expect(await localKey().readAsString(), key);
+    expect(await ExtensionStorageService.hasRecoveryNotice(), isFalse);
+    ExtensionStorageService.resetForTesting();
+    expect((await ExtensionStorageService.prepare()).masterKey, key);
+  });
+
+  test('a transient keystore error propagates without downgrading to local key', () async {
+    writeError = PlatformException(code: 'keystore_unavailable');
+    await expectLater(
+      ExtensionStorageService.prepare(),
+      throwsA(isA<PlatformException>()),
     );
-  }
+    expect(await localKey().exists(), isFalse);
+  });
 
   test('Linux starts over only when asked while the keyring is away', () async {
     linux();

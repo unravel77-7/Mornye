@@ -563,7 +563,7 @@ internal object RustCoreBackend : CoreBackend {
     override fun completeAuthCallback(state: String, code: String, sessionGrant: Boolean, onResolved: (String) -> Unit) {
         val current = owner()
         current.environment().use { environment ->
-            val id = if (sessionGrant) environment.resolveCallbackState(state) else environment.consumeCallbackState(state)
+            val id = environment.consumeCallbackState(state)
             onResolved(id)
             if (sessionGrant) {
                 completeSessionGrant(current, id, code)

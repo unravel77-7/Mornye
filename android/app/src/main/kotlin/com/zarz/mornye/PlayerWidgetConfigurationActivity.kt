@@ -42,6 +42,8 @@ class PlayerWidgetConfigurationActivity : Activity() {
         setResult(RESULT_CANCELED)
         widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
         if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) { finish(); return }
+        val widgetInfo = AppWidgetManager.getInstance(this).getAppWidgetInfo(widgetId)
+        if (widgetInfo?.provider?.packageName != packageName) { finish(); return }
         val prefs = PlayerWidgetProvider.preferences(this)
         theme = prefs.getString("theme_$widgetId", "artwork") ?: "artwork"
         showArtist = prefs.getBoolean("artist_$widgetId", true)

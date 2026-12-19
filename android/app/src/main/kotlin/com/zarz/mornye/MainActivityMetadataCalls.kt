@@ -201,7 +201,7 @@ internal suspend fun MainActivity.handleDownloadCoverToFile(call: MethodCall, re
                 .toString()
         } catch (e: Exception) {
             temporaryCover?.delete()
-            """{"success":false,"error":"${e.message?.replace("\"", "'")}"}"""
+            """{"success":false,"error":${JSONObject.quote(e.message ?: "unknown")}}"""
         }
     }
     result.success(response)
@@ -220,7 +220,7 @@ internal suspend fun MainActivity.handleExtractCoverToFile(call: MethodCall, res
                 """{"success":true}"""
             }
         } catch (e: Exception) {
-            """{"success":false,"error":"${e.message?.replace("\"", "'")}"}"""
+            """{"success":false,"error":${JSONObject.quote(e.message ?: "unknown")}}"""
         }
     }
     result.success(response)

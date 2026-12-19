@@ -1,8 +1,10 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
 import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/services/share_intent_service.dart';
 import 'package:mornye/theme/mornye_icons.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
@@ -58,17 +60,43 @@ Future<void> sharePlaylist(
   ),
 );
 
-/// Share for a song: its name as text, or its link on one of the person's
-/// services, which are searched for it when Share link is picked. An album
-/// is shared the same way with [album] set.
+Future<void> _shareOrCopy(
+  BuildContext context,
+  String text, {
+  required String fallbackCopiedMessage,
+  Rect? origin,
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  try {
+    await SharePlus.instance.share(
+      ShareParams(text: text, sharePositionOrigin: origin),
+    );
+  } catch (_) {
+    await Clipboard.setData(ClipboardData(text: text));
+    messenger?.showSnackBar(SnackBar(content: Text(fallbackCopiedMessage)));
+  }
+}
+
+/// Share for a song: its name as text, a `mornye://` app link (copy or share),
+/// or its link on one of the person's services, which are searched for it when
+/// Share link is picked. An album is shared the same way with [album] set.
 Future<void> showSongShare(
   BuildContext context, {
   required String title,
   required String artist,
+  String? albumName,
+  String? isrc,
   bool album = false,
 }) {
   final root = Navigator.of(context, rootNavigator: true).context;
   final text = songShareText(title, artist);
+  final appLink = MornyeShareLink.buildUrl(
+    title: title,
+    artist: artist,
+    album: albumName,
+    isrc: isrc,
+    isAlbum: album,
+  );
   return showAppBottomSheet<void>(
     context: context,
     useRootNavigator: true,
@@ -80,9 +108,39 @@ Future<void> showSongShare(
       final desktop = sheetContext.isMornye && isDesktopPlatform;
       void shareName(BuildContext rowContext) {
         final origin = shareOriginOf(rowContext);
+        final copiedMessage = rowContext.l10n.shareSheetLinkCopied(
+          title.trim(),
+        );
+        final host = context.mounted ? context : root;
         Navigator.pop(sheetContext);
-        SharePlus.instance.share(
-          ShareParams(text: text, sharePositionOrigin: origin),
+        _shareOrCopy(
+          host,
+          text,
+          fallbackCopiedMessage: copiedMessage,
+          origin: origin,
+        );
+      }
+
+      void copyAppLink(BuildContext rowContext) {
+        final copiedMessage = rowContext.l10n.shareSheetLinkCopied('Mornye');
+        final messenger = ScaffoldMessenger.maybeOf(
+          context.mounted ? context : root,
+        );
+        Navigator.pop(sheetContext);
+        Clipboard.setData(ClipboardData(text: appLink));
+        messenger?.showSnackBar(SnackBar(content: Text(copiedMessage)));
+      }
+
+      void shareAppLink(BuildContext rowContext) {
+        final origin = shareOriginOf(rowContext);
+        final copiedMessage = rowContext.l10n.shareSheetLinkCopied('Mornye');
+        final host = context.mounted ? context : root;
+        Navigator.pop(sheetContext);
+        _shareOrCopy(
+          host,
+          appLink,
+          fallbackCopiedMessage: copiedMessage,
+          origin: origin,
         );
       }
 
@@ -114,6 +172,40 @@ Future<void> showSongShare(
                 leading: const AppIcon(Icons.short_text_rounded),
                 title: Text(rowContext.l10n.shareSongName),
                 onTap: () => shareName(rowContext),
+              ),
+      );
+      final copyAppLinkRow = Builder(
+        builder: (rowContext) => desktop
+            ? DesktopPlainRow(
+                key: const ValueKey('song-share-copy-app-link'),
+                icon: mornyeIconFor(Icons.copy_rounded),
+                title: 'Copy app link',
+                subtitle: 'mornye://${album ? 'album' : 'track'}',
+                onTap: () => copyAppLink(rowContext),
+              )
+            : AppSheetOption(
+                key: const ValueKey('song-share-copy-app-link'),
+                leading: const AppIcon(Icons.copy_rounded),
+                title: const Text('Copy app link'),
+                subtitle: Text('mornye://${album ? 'album' : 'track'}'),
+                onTap: () => copyAppLink(rowContext),
+              ),
+      );
+      final shareAppLinkRow = Builder(
+        builder: (rowContext) => desktop
+            ? DesktopPlainRow(
+                key: const ValueKey('song-share-app-link'),
+                icon: mornyeIconFor(Icons.share_rounded),
+                title: 'Share app link',
+                subtitle: 'mornye://${album ? 'album' : 'track'}',
+                onTap: () => shareAppLink(rowContext),
+              )
+            : AppSheetOption(
+                key: const ValueKey('song-share-app-link'),
+                leading: const AppIcon(Icons.share_rounded),
+                title: const Text('Share app link'),
+                subtitle: Text('mornye://${album ? 'album' : 'track'}'),
+                onTap: () => shareAppLink(rowContext),
               ),
       );
       final linkRow = Consumer(
@@ -165,6 +257,8 @@ Future<void> showSongShare(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               nameRow,
+              copyAppLinkRow,
+              shareAppLinkRow,
               linkRow,
               DesktopSheetButtons(
                 children: [
@@ -180,7 +274,9 @@ Future<void> showSongShare(
       }
       return Padding(
         padding: const EdgeInsets.only(bottom: 16),
-        child: AppSheetOptions(children: [nameRow, linkRow]),
+        child: AppSheetOptions(
+          children: [nameRow, copyAppLinkRow, shareAppLinkRow, linkRow],
+        ),
       );
     },
   );

@@ -615,7 +615,16 @@ impl Backend {
                 .as_str()
                 .filter(|path| !path.is_empty())
             {
-                fs::copy(snapshot, &staged).or_fail()?;
+                let source = Path::new(snapshot);
+                if !source.is_absolute()
+                    || !fs::symlink_metadata(source)
+                        .is_ok_and(|metadata| metadata.is_file())
+                {
+                    return Err(CallError::invalid_arguments(
+                        "Snapshot path must be a regular absolute file",
+                    ));
+                }
+                fs::copy(source, &staged).or_fail()?;
                 request["snapshot_path"] = staged.to_string_lossy().into_owned().into();
             }
             request["folder_path"] = paths::resolve_string(&folder).into();

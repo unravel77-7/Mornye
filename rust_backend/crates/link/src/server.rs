@@ -240,9 +240,19 @@ fn listen(address: SocketAddr, dual_stack: bool) -> io::Result<TcpListener> {
     TcpListener::from_std(socket.into())
 }
 
+const MAX_CONNECTIONS: usize = 64;
+
 /// Accepts connections until `state.shutdown` fires.
 pub(crate) async fn serve(state: Arc<State>, listener: TcpListener, acceptor: TlsAcceptor) {
+    let connections = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     loop {
+        let permit = tokio::select! {
+            _ = state.shutdown.cancelled() => break,
+            permit = Arc::clone(&connections).acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => break,
+            },
+        };
         let accepted = tokio::select! {
             _ = state.shutdown.cancelled() => break,
             accepted = listener.accept() => accepted,
@@ -259,6 +269,7 @@ pub(crate) async fn serve(state: Arc<State>, listener: TcpListener, acceptor: Tl
         let acceptor = acceptor.clone();
         let connection_state = Arc::clone(&state);
         state.tasks.spawn(async move {
+            let _permit = permit;
             let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await
             else {
                 return;

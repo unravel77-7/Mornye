@@ -35,6 +35,12 @@ pub fn write_verified_package(
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), RepositoryError> {
     check().map_err(error)?;
+    let normalized = normalize_sha256(expected);
+    if normalized.is_empty() {
+        return Err(error(
+            "registry entry is missing a valid extension SHA-256 checksum",
+        ));
+    }
     let directory = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -74,26 +80,18 @@ pub fn write_verified_package(
     file.as_file()
         .sync_all()
         .map_err(|e| cause("failed to flush extension package", e))?;
-    let normalized = normalize_sha256(expected);
-    if !expected.trim().is_empty() && normalized.is_empty() {
+    let actual = crate::binary::encode(&hasher.finalize(), "hex").expect("hex encoding");
+    // The checksum is public, but keep the comparison independent of its
+    // first mismatching byte, matching the Go implementation.
+    if actual
+        .bytes()
+        .zip(normalized.bytes())
+        .fold(0, |difference, (a, b)| difference | (a ^ b))
+        != 0
+    {
         return Err(error(
-            "registry contains an invalid extension SHA-256 checksum",
+            "extension package integrity check failed: SHA-256 mismatch",
         ));
-    }
-    if !normalized.is_empty() {
-        let actual = crate::binary::encode(&hasher.finalize(), "hex").expect("hex encoding");
-        // The checksum is public, but keep the comparison independent of its
-        // first mismatching byte, matching the Go implementation.
-        if actual
-            .bytes()
-            .zip(normalized.bytes())
-            .fold(0, |difference, (a, b)| difference | (a ^ b))
-            != 0
-        {
-            return Err(error(
-                "extension package integrity check failed: SHA-256 mismatch",
-            ));
-        }
     }
     check().map_err(error)?;
     file.persist(destination)

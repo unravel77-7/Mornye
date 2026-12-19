@@ -95,7 +95,7 @@ class DownloadService : Service() {
         internal val NATIVE_WORKER_STATE_FILE_LOCK = Any()
         internal val NATIVE_REPLAYGAIN_JOURNAL_FILE_LOCK = Any()
 
-        private var isRunning = false
+        @Volatile private var isRunning = false
 
         internal fun isPercentOnlyNotificationTotal(total: Long): Boolean =
             total == NOTIFICATION_PERCENT_TOTAL || total == LEGACY_NOTIFICATION_PERCENT_TOTAL
@@ -364,8 +364,8 @@ class DownloadService : Service() {
     private var wifiReturnWakeLock: PowerManager.WakeLock? = null
     private var currentTrackName = ""
     private var currentArtistName = ""
-    internal var currentStatus = "preparing"
-    internal var queueCount = 0
+    @Volatile internal var currentStatus = "preparing"
+    @Volatile internal var queueCount = 0
     // Signature of the last home-screen widget push; keeps widget updates
     // event-driven (track/status/queue changes, throttled percent ticks),
     // never per byte.
@@ -375,8 +375,8 @@ class DownloadService : Service() {
     // notification state. Progress writers can report many byte-level changes
     // that render the same percentage/text.
     private var lastNotificationSignature: String? = null
-    internal var lastProgress = 0L
-    internal var lastTotal = 0L
+    @Volatile internal var lastProgress = 0L
+    @Volatile internal var lastTotal = 0L
     @Volatile internal var nativeWorkerRunId = ""
     @Volatile private var nativeWorkerCurrentItemId = ""
     internal val nativeWorkerItems = mutableListOf<NativeWorkerItem>()
@@ -541,18 +541,23 @@ class DownloadService : Service() {
                 nativeWorkerRequestChannel?.close()
                 cancelScheduledNativeWorkerItemsSnapshot()
                 cancelNativeVerificationNotification()
-                synchronized(nativeWorkerItems) {
+                val itemsToCancel = synchronized(nativeWorkerItems) {
+                    val ids = mutableListOf<String>()
                     for (item in nativeWorkerItems) {
                         if (item.status == "queued" ||
                             item.status == "downloading" ||
                             item.status == "finalizing"
                         ) {
                             item.status = "skipped"
-                            try {
-                                coreBackend.cancelDownload(item.itemId)
-                            } catch (_: Exception) {
-                            }
+                            ids.add(item.itemId)
                         }
+                    }
+                    ids
+                }
+                for (itemId in itemsToCancel) {
+                    try {
+                        coreBackend.cancelDownload(itemId)
+                    } catch (_: Exception) {
                     }
                 }
                 NativeDownloadFinalizer.cancelActiveWork()
@@ -591,6 +596,16 @@ class DownloadService : Service() {
         if (path.isNotBlank()) {
             return try {
                 val file = File(path)
+                val canonical = file.canonicalPath
+                val allowedRoots = listOf(filesDir, cacheDir)
+                    .map { it.canonicalPath.trimEnd(File.separatorChar) + File.separator }
+                if (allowedRoots.none { canonical.startsWith(it) }) {
+                    android.util.Log.w(
+                        "DownloadService",
+                        "Rejected native worker payload path outside app dirs"
+                    )
+                    return defaultValue
+                }
                 val payload = file.readText()
                 if (!file.delete()) {
                     android.util.Log.w(
@@ -623,7 +638,12 @@ class DownloadService : Service() {
         // Acknowledge Android before cancellation, disk writes or widget IPC.
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-        stopNativeWorkerForSystemTimeout()
+        Thread({
+            stopNativeWorkerForSystemTimeout()
+        }, "DownloadServiceTimeout").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun stopNativeWorkerForSystemTimeout() {
@@ -739,17 +759,19 @@ class DownloadService : Service() {
         // Abort the previous run's in-flight work before the shared flags are
         // reset for the new run: the coroutine cancel below cannot interrupt a
         // blocking native download by itself.
-        synchronized(nativeWorkerItems) {
-            for (item in nativeWorkerItems) {
-                if (item.status == "preparing" ||
-                    item.status == "downloading" ||
-                    item.status == "finalizing"
-                ) {
-                    try {
-                        coreBackend.cancelDownload(item.itemId)
-                    } catch (_: Exception) {
-                    }
+        val itemsToCancel = synchronized(nativeWorkerItems) {
+            nativeWorkerItems
+                .filter {
+                    it.status == "preparing" ||
+                        it.status == "downloading" ||
+                        it.status == "finalizing"
                 }
+                .map { it.itemId }
+        }
+        for (itemId in itemsToCancel) {
+            try {
+                coreBackend.cancelDownload(itemId)
+            } catch (_: Exception) {
             }
         }
         NativeDownloadFinalizer.cancelActiveWork()
@@ -1874,7 +1896,7 @@ class DownloadService : Service() {
         NativeDownloadFinalizer.cancelActiveWork()
         nativeWorkerJob?.cancel(CancellationException("Download service destroyed"))
         if (hasNativeWorkerState()) {
-            writeNativeWorkerSnapshot(
+            writeNativeWorkerSnapshotAsync(
                 isRunning = false,
                 isPaused = false,
                 currentItemId = "",

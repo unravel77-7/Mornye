@@ -267,7 +267,6 @@ class DiscordPresenceService {
     try {
       await _tokenWrites;
     } catch (_) {
-      _tokenWrites = Future.value();
       status.value = DiscordPresenceStatus.unavailable;
     }
   }
@@ -314,7 +313,6 @@ class DiscordPresenceService {
       });
     } catch (error) {
       // Do not log OAuth tokens or native exception details.
-      _tokenWrites = Future.value();
       if (generation == _generation) {
         // Being offline does not end the link: the stored token is still
         // good, so the retry timer refreshes again.

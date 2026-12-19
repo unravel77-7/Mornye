@@ -121,7 +121,14 @@ done < <(find "$STAGED_APP/Contents/Resources" -type f -name '*.dylib' -print0)
 
 while IFS= read -r -d '' candidate; do
   if is_macho "$candidate"; then
-    codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$candidate"
+    case "$candidate" in
+      */ffmpeg|*/ffprobe)
+        codesign --force --options runtime --sign "$SIGN_IDENTITY" --timestamp=none "$candidate"
+        ;;
+      *)
+        codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$candidate"
+        ;;
+    esac
   fi
 done < <(find "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources" \
   -type f -perm -u+x ! -name '*.dylib' ! -path "$STAGED_APP/Contents/MacOS/$EXECUTABLE" -print0)
@@ -136,7 +143,13 @@ if [[ -d "$STAGED_APP/Contents/Frameworks" ]]; then
 fi
 
 ENTITLEMENTS="$WORK_DIR/entitlements.plist"
-codesign -d --entitlements - --xml "$APP_SOURCE" > "$ENTITLEMENTS" 2>/dev/null || true
+if ! ent_err="$(codesign -d --entitlements - --xml "$APP_SOURCE" 2>&1 > "$ENTITLEMENTS")"; then
+  if ! grep -qi 'no entitlements\|not signed' <<< "$ent_err"; then
+    echo "Error: failed to read entitlements from $APP_SOURCE: $ent_err" >&2
+    exit 1
+  fi
+  : > "$ENTITLEMENTS"
+fi
 if [[ -s "$ENTITLEMENTS" ]]; then
   codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --entitlements "$ENTITLEMENTS" "$STAGED_APP"
 else

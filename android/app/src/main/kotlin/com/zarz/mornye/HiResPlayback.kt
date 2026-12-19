@@ -130,11 +130,18 @@ internal class HiResPlayback(context: Context, private val emit: (Map<String, An
             val data = pending ?: return
             val frame = pcm.channels * (bits / 8)
             val remaining = minOf(data.remaining(), 65536) / frame * frame
+            if (remaining <= 0) {
+                pending = null
+                continue
+            }
             val count = NativeAudio.writeOboe(output, data, data.position(), remaining)
             data.position(data.position() + count)
             writtenFrames += count / (pcm.channels * (bits / 8))
-            if (data.hasRemaining()) return
-            pending = null
+            if (data.remaining() < frame) {
+                pending = null
+            } else if (data.hasRemaining()) {
+                return
+            }
         }
     }
     private fun resume() {

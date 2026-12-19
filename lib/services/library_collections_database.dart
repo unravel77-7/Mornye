@@ -718,10 +718,14 @@ class LibraryCollectionsDatabase {
     for (final row in rows) {
       final raw = row['artist_json'] as String?;
       if (raw == null || raw.isEmpty) continue;
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        final name = decoded['name']?.toString().trim() ?? '';
-        if (name.isNotEmpty) names.add(name);
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final name = decoded['name']?.toString().trim() ?? '';
+          if (name.isNotEmpty) names.add(name);
+        }
+      } catch (_) {
+        // Ignore malformed favorite-artist rows instead of failing the query.
       }
     }
     return names;

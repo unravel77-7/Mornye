@@ -336,18 +336,57 @@ abstract final class StreamPlaylists {
     if (at(0, 'OggS')) return 'audio/ogg';
     if (at(0, 'fLaC')) return 'audio/flac';
     if (at(0, 'RIFF') && at(8, 'WAVE')) return 'audio/wav';
-    if (at(4, 'ftyp')) return 'audio/mp4';
+    if (at(4, 'ftyp')) {
+      if (bytes.length < 12) return null;
+      final brand = String.fromCharCodes(bytes.sublist(8, 12)).toLowerCase();
+      const nonAudioBrands = {
+        'heic',
+        'heix',
+        'hevc',
+        'hevx',
+        'heim',
+        'heis',
+        'hevm',
+        'hevs',
+        'avif',
+        'avis',
+        'mif1',
+        'msf1',
+      };
+      if (nonAudioBrands.contains(brand)) return null;
+      return 'audio/mp4';
+    }
     if (bytes.length >= 4 &&
         bytes[0] == 0x1A &&
         bytes[1] == 0x45 &&
         bytes[2] == 0xDF &&
         bytes[3] == 0xA3) {
+      final limit = bytes.length < 64 ? bytes.length : 64;
+      var isWebm = false;
+      for (var i = 4; i + 4 <= limit; i++) {
+        if (bytes[i] == 0x77 &&
+            bytes[i + 1] == 0x65 &&
+            bytes[i + 2] == 0x62 &&
+            bytes[i + 3] == 0x6D) {
+          isWebm = true;
+          break;
+        }
+      }
+      if (!isWebm) return null;
       return 'audio/webm';
     }
     if (bytes.length >= 2 && bytes[0] == 0xFF) {
       // ADTS has layer bits 00; MPEG audio layers are 01 to 11.
       if (bytes[1] & 0xF6 == 0xF0) return 'audio/aac';
-      if (bytes[1] & 0xE0 == 0xE0 && bytes[1] & 0x06 != 0) return 'audio/mpeg';
+      if (bytes[1] & 0xE0 == 0xE0 &&
+          bytes[1] & 0x18 != 0x08 &&
+          bytes[1] & 0x06 != 0) {
+        if (bytes.length >= 3 &&
+            ((bytes[2] & 0xF0) == 0xF0 || (bytes[2] & 0x0C) == 0x0C)) {
+          return null;
+        }
+        return 'audio/mpeg';
+      }
     }
     return null;
   }

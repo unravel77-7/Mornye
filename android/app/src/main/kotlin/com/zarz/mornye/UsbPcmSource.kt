@@ -157,7 +157,10 @@ internal class UsbPcmSource(
     private fun convert(buffer: ByteBuffer, timeUs: Long, outputBits: Int): ByteBuffer {
         val frame = channels * (inputBits / 8)
         require(frame > 0 && buffer.remaining() % frame == 0)
-        val skip = if (timeUs < targetUs) ((targetUs - timeUs) * rate + 999999) / 1000000 else 0
+        val skip = if (timeUs < targetUs) {
+            val deltaUs = targetUs - timeUs
+            (deltaUs / 1_000_000) * rate + ((deltaUs % 1_000_000) * rate + 999_999) / 1_000_000
+        } else 0L
         buffer.position(buffer.position() + minOf(skip, (buffer.remaining() / frame).toLong()).toInt() * frame)
         bufferTimeUs = maxOf(timeUs, targetUs)
         // The playback worker consumes this result before requesting another buffer.

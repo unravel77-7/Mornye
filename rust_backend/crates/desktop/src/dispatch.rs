@@ -1077,12 +1077,7 @@ fn complete_auth_callback(
     let manager = c.owner()?;
     let environment = manager.environment();
     let state = route.state.clone();
-    *extension_id = if route.session_grant {
-        environment.resolve_callback_state(state)
-    } else {
-        environment.consume_callback_state(state)
-    }
-    .or_fail()?;
+    *extension_id = environment.consume_callback_state(state).or_fail()?;
     if route.session_grant {
         return complete_session_grant(&manager, extension_id, &route.code);
     }

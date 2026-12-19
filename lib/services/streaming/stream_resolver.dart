@@ -112,6 +112,7 @@ class StreamResolver {
 
   static const _sniffBytes = 512;
   static const _playlistBytes = 512 << 10;
+  static const _maxDecodedBytes = 2 << 20;
 
   final OpenHttp _http;
 
@@ -174,7 +175,15 @@ class StreamResolver {
       }
       if (compressed) {
         try {
-          bytes = Uint8List.fromList(gzip.decode(bytes));
+          final decoded = BytesBuilder(copy: false);
+          await for (final chunk
+              in Stream<List<int>>.value(bytes).transform(gzip.decoder)) {
+            if (decoded.length + chunk.length > _maxDecodedBytes) {
+              throw StreamOpenException(StreamOpenFailure.notAudio, url: url);
+            }
+            decoded.add(chunk);
+          }
+          bytes = decoded.takeBytes();
         } on FormatException {
           throw StreamOpenException(StreamOpenFailure.notAudio, url: url);
         } on FileSystemException {

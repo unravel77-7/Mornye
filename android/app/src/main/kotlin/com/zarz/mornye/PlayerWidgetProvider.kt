@@ -817,9 +817,12 @@ object PlayerWidgetBridge : FlutterEngine.EngineLifecycleListener {
         engine = null
     }
 
+    private val allowedCommands = setOf("toggle", "next", "previous", "shuffle", "repeat", "favorite", "open")
+
     fun handleIntent(intent: Intent?) {
         val action = intent?.getStringExtra(PlayerWidgetProvider.COMMAND) ?: return
         intent.removeExtra(PlayerWidgetProvider.COMMAND)
+        if (action !in allowedCommands) return
         if (!command(action) {}) pendingCommand = action
     }
 

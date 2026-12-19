@@ -28,7 +28,11 @@ struct PlayerWidgetState: Codable {
     }
 
     var artworkURL: URL? {
-        guard !artworkName.isEmpty, !artworkName.contains("/") else { return nil }
+        guard !artworkName.isEmpty,
+              !artworkName.contains("/"),
+              !artworkName.contains("\\"),
+              !artworkName.contains(".."),
+              artworkName != "." else { return nil }
         return Self.container?.appendingPathComponent(artworkName)
     }
 

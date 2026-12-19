@@ -60,11 +60,6 @@ internal fun NativeDownloadFinalizer.finalizeAutoConversion(
     val bitrate = "${target.bitrateKbps}k"
     var adoptedOutput = false
     try {
-        val command = when (target.codec) {
-            "opus" -> "-v error -hide_banner -i ${q(localInput)} -codec:a libopus -b:a $bitrate -vbr on -compression_level 10 -map 0:a ${q(stagedOutput)} -y"
-            "aac" -> "-v error -hide_banner -i ${q(localInput)} -codec:a aac -b:a $bitrate -map 0:a -f mp4 ${q(stagedOutput)} -y"
-            else -> "-v error -hide_banner -i ${q(localInput)} -codec:a libmp3lame -b:a $bitrate -map 0:a -id3v2_version 3 ${q(stagedOutput)} -y"
-        }
         val conversion = if (target.isLossless) {
             runFFmpegArguments(
                 NativeFinalizationPolicy.losslessAutoConversionArguments(
@@ -73,13 +68,30 @@ internal fun NativeDownloadFinalizer.finalizeAutoConversion(
                 shouldCancel,
             )
         } else {
-            runFFmpeg(command, shouldCancel)
+            val arguments = when (target.codec) {
+                "opus" -> arrayOf(
+                    "-v", "error", "-hide_banner", "-i", localInput,
+                    "-codec:a", "libopus", "-b:a", bitrate, "-vbr", "on",
+                    "-compression_level", "10", "-map", "0:a", stagedOutput, "-y",
+                )
+                "aac" -> arrayOf(
+                    "-v", "error", "-hide_banner", "-i", localInput,
+                    "-codec:a", "aac", "-b:a", bitrate, "-map", "0:a",
+                    "-f", "mp4", stagedOutput, "-y",
+                )
+                else -> arrayOf(
+                    "-v", "error", "-hide_banner", "-i", localInput,
+                    "-codec:a", "libmp3lame", "-b:a", bitrate, "-map", "0:a",
+                    "-id3v2_version", "3", stagedOutput, "-y",
+                )
+            }
+            runFFmpegArguments(arguments, shouldCancel)
         }
         if (!conversion.first || !File(stagedOutput).exists()) {
             throw IllegalStateException("automatic conversion failed: ${conversion.second}")
         }
         val metadataFormat = if (target.extension == ".m4a") "m4a" else target.codec
-        embedBasicMetadata(context, stagedOutput, input, metadataFormat)
+        embedBasicMetadata(context, stagedOutput, input, metadataFormat, shouldCancel)
         if (!promoteStagedConversion(stagedOutput, output)) {
             throw IllegalStateException("failed to promote automatic conversion output")
         }
@@ -187,7 +199,7 @@ internal fun NativeDownloadFinalizer.finalizeContainerConversion(
                 createdOutput = true
                 output
             }
-            embedBasicMetadata(context, nativeFlacOutput, input, "flac")
+            embedBasicMetadata(context, nativeFlacOutput, input, "flac", shouldCancel)
             replaceStatePath(context, input, state, nativeFlacOutput, deleteOld = true)
             state.audioCodec = "flac"
             adoptedOutput = true
@@ -201,7 +213,7 @@ internal fun NativeDownloadFinalizer.finalizeContainerConversion(
             checkCancelled = { checkCancelled(shouldCancel) },
         )
         // Tag the staged file before replacing a same-suffix source.
-        embedBasicMetadata(context, stagedOutput, input, "flac")
+        embedBasicMetadata(context, stagedOutput, input, "flac", shouldCancel)
         if (!promoteStagedConversion(stagedOutput, output)) {
             throw IllegalStateException("failed to publish container conversion output")
         }

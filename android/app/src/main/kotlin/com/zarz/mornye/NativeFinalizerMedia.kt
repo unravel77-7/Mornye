@@ -162,7 +162,10 @@ internal fun NativeDownloadFinalizer.writeExternalLrc(context: Context, input: N
     } else {
         state.fileName
     }
-    val baseName = audioFileName.replace(Regex("\\.[^.]+$"), "")
+    val safeAudioName = File(audioFileName).name.trim()
+    if (safeAudioName.isBlank() || safeAudioName == "." || safeAudioName == ".." || safeAudioName.contains("..")) return
+    val baseName = safeAudioName.replace(Regex("\\.[^.]+$"), "")
+    if (baseName.isBlank() || baseName == "." || baseName == "..") return
     if (isDeferredSafRequest(input)) {
         state.pendingExternalLrc = lrc
         state.pendingExternalLrcFileName = "$baseName.lrc"
@@ -236,7 +239,7 @@ internal fun nativeMetadataEditHandled(response: String): Boolean {
     return method != "ffmpeg"
 }
 
-internal fun NativeDownloadFinalizer.embedBasicMetadata(context: Context, path: String, input: NativeDownloadFinalizer.FinalizeInput, format: String) {
+internal fun NativeDownloadFinalizer.embedBasicMetadata(context: Context, path: String, input: NativeDownloadFinalizer.FinalizeInput, format: String, shouldCancel: () -> Boolean = { false }) {
     if (!input.request.optBoolean("embed_metadata", false)) return
     val excluded = input.request.optJSONArray("excluded_download_tags")
     val tags = NativeFinalizationPolicy.DownloadTagSelection(
@@ -382,33 +385,52 @@ internal fun NativeDownloadFinalizer.embedBasicMetadata(context: Context, path: 
             metadataPairs.add("METADATA_BLOCK_PICTURE" to it)
         }
     }
-    val metadataArgs = tags.ffmpegFields(metadataPairs)
-        .joinToString(" ") { "-metadata ${it.first}=${q(it.second)}" }
-    if (metadataArgs.isBlank() && coverFile == null) return
-    val mp3Flags = if (format == "mp3") "-id3v2_version 3 " else ""
+    val metadataFields = tags.ffmpegFields(metadataPairs)
+    if (metadataFields.isEmpty() && coverFile == null) return
     var adoptedTemp = false
     var originalDeleted = false
 
-    fun buildEmbedCommand(forceMov: Boolean): String {
-        return if (isM4a && coverFile != null) {
-            "-v error -hide_banner -i ${q(path)} -i ${q(coverFile.absolutePath)} " +
-                "-map 0:a -c:a copy -map_metadata 0 -map 1:v -c:v copy " +
-                "-disposition:v:0 attached_pic " +
-                "-metadata:s:v ${q("title=Album cover")} " +
-                "-metadata:s:v ${q("comment=Cover (front)")} " +
-                "$metadataArgs -f ${if (forceMov) "mov" else "mp4"} ${q(temp.absolutePath)} -y"
+    fun buildEmbedArguments(forceMov: Boolean): Array<String> {
+        val args = mutableListOf("-v", "error", "-hide_banner", "-i", path)
+        if (isM4a && coverFile != null) {
+            args.addAll(
+                listOf(
+                    "-i", coverFile.absolutePath,
+                    "-map", "0:a", "-c:a", "copy", "-map_metadata", "0",
+                    "-map", "1:v", "-c:v", "copy",
+                    "-disposition:v:0", "attached_pic",
+                    "-metadata:s:v", "title=Album cover",
+                    "-metadata:s:v", "comment=Cover (front)",
+                )
+            )
+            for ((key, value) in metadataFields) {
+                args.add("-metadata")
+                args.add("$key=$value")
+            }
+            args.addAll(listOf("-f", if (forceMov) "mov" else "mp4", temp.absolutePath, "-y"))
         } else {
-            val movFlag = if (forceMov) "-f mov " else ""
-            "-v error -hide_banner -i ${q(path)} -map 0 -c copy -map_metadata 0 $metadataArgs $mp3Flags$movFlag${q(temp.absolutePath)} -y"
+            args.addAll(listOf("-map", "0", "-c", "copy", "-map_metadata", "0"))
+            for ((key, value) in metadataFields) {
+                args.add("-metadata")
+                args.add("$key=$value")
+            }
+            if (format == "mp3") {
+                args.addAll(listOf("-id3v2_version", "3"))
+            }
+            if (forceMov) {
+                args.addAll(listOf("-f", "mov"))
+            }
+            args.addAll(listOf(temp.absolutePath, "-y"))
         }
+        return args.toTypedArray()
     }
 
     try {
-        var result = runFFmpeg(buildEmbedCommand(false))
+        var result = runFFmpegArguments(buildEmbedArguments(false), shouldCancel)
         // MOV muxer fallback for codecs the MP4 muxer rejects (e.g. AC-4).
         if (!result.first && (isM4a || ext.equals(".mp4", ignoreCase = true))) {
             temp.delete()
-            result = runFFmpeg(buildEmbedCommand(true))
+            result = runFFmpegArguments(buildEmbedArguments(true), shouldCancel)
         }
         if (result.first && temp.exists()) {
             fsyncQuietly(temp)

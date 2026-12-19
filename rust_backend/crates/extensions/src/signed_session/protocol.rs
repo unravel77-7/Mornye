@@ -46,22 +46,34 @@ pub fn namespace(value: &str) -> String {
         .to_owned()
 }
 
-pub fn filename(config: &SignedSession) -> Result<String, String> {
+pub fn filename(extension_id: &str, config: &SignedSession) -> Result<String, String> {
     let namespace = namespace(&config.namespace);
     if namespace.is_empty() {
         return Err("signed session namespace is empty".into());
     }
     let scope = [
-        namespace.as_str(),
-        &config.base_url.trim().to_lowercase(),
-        &config.app_version.trim().to_lowercase(),
-        &config.platform.trim().to_lowercase(),
+        extension_id.trim().to_lowercase(),
+        namespace.clone(),
+        config.base_url.trim().to_lowercase(),
+        config.app_version.trim().to_lowercase(),
+        config.platform.trim().to_lowercase(),
     ]
     .join("\n");
     Ok(format!(
         "{namespace}-{}.json",
         &hex(&Sha256::digest(scope))[..16]
     ))
+}
+
+fn effective_port(url: &UrlParts) -> &str {
+    url.port
+        .as_deref()
+        .filter(|port| !port.is_empty())
+        .unwrap_or(match url.scheme.as_str() {
+            "https" => "443",
+            "http" => "80",
+            _ => "",
+        })
 }
 
 pub fn endpoint(config: &SignedSession, endpoint: &str) -> Result<String, String> {
@@ -72,12 +84,21 @@ pub fn endpoint(config: &SignedSession, endpoint: &str) -> Result<String, String
     if endpoint.is_empty() {
         return Err("signed session endpoint is empty".into());
     }
-    if endpoint.starts_with("https://") {
-        return Ok(endpoint.to_owned());
+    let resolved = if endpoint.starts_with("https://") {
+        UrlParts::parse(endpoint).ok_or_else(|| "invalid signed session endpoint".to_owned())?
+    } else if endpoint.contains("://") || endpoint.starts_with("//") {
+        return Err("signed session endpoint must stay on baseUrl origin".into());
+    } else {
+        base.resolve(endpoint.trim_start_matches('/'))
+            .ok_or_else(|| "invalid signed session endpoint".to_owned())?
+    };
+    if resolved.scheme != "https"
+        || !resolved.hostname.eq_ignore_ascii_case(&base.hostname)
+        || effective_port(&resolved) != effective_port(&base)
+    {
+        return Err("signed session endpoint must stay on baseUrl origin".into());
     }
-    base.resolve(endpoint.trim_start_matches('/'))
-        .map(|url| url.display_url())
-        .ok_or_else(|| "invalid signed session endpoint".into())
+    Ok(resolved.display_url())
 }
 
 pub fn with_query(input: &str, values: &[(&str, &str)]) -> Result<String, String> {

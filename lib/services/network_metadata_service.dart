@@ -367,7 +367,7 @@ Future<void> _trimNetworkMetadataCovers(Directory directory) async {
       .toList();
   final dated = <({File file, DateTime time})>[];
   for (final entry in files) {
-    if (entry.path.endsWith('.etag')) continue;
+    if (entry.path.endsWith('.etag') || entry.path.endsWith('.part')) continue;
     dated.add((file: entry, time: (await entry.stat()).modified));
   }
   dated.sort((a, b) => b.time.compareTo(a.time));

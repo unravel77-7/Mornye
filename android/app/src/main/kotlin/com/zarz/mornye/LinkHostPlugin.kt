@@ -87,12 +87,16 @@ internal class LinkHostPlugin : FlutterPlugin, EventChannel.StreamHandler {
         events.setStreamHandler(null)
         sink = null
         pump = null
-        workers.execute {
+        workers.shutdown()
+        Thread({
+            runCatching { workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS) }
             if (bridge.isInitialized()) {
                 runCatching { bridge.value.call("linkStop", "{}") }
-                bridge.value.close()
+                runCatching { bridge.value.close() }
             }
+        }, "MornyeLinkClose").apply {
+            isDaemon = true
+            start()
         }
-        workers.shutdown()
     }
 }

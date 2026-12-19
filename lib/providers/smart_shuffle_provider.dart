@@ -139,11 +139,19 @@ Future<bool> playTrackNowViaTempCache(
   WidgetRef ref,
   Track track,
 ) async {
+  // Capture provider values before any async gap so callers popping a sheet/menu
+  // never crash on a disposed WidgetRef.
   final coordinator = ref.read(smartShuffleCoordinatorProvider);
   final controller = ref.read(musicPlayerControllerProvider);
+  final browserMode = ref
+      .read(settingsProvider)
+      .extensionVerificationBrowserMode;
   final playToken = coordinator.nextPlayNowGeneration();
   if (await playLocalIfAvailable(context, ref, track)) {
     return true;
+  }
+  if (!coordinator.isLatestPlayNowGeneration(playToken)) {
+    return false;
   }
   final candidate = candidateFromTrack(track);
   final pendingMedia = coordinator.beginPlayNowLoadingMedia(
@@ -159,9 +167,6 @@ Future<bool> playTrackNowViaTempCache(
         .consumeLastVerificationRequiredExtension();
     if (context.mounted) {
       if (verificationExt != null && verificationExt.isNotEmpty) {
-        final browserMode = ref
-            .read(settingsProvider)
-            .extensionVerificationBrowserMode;
         showAppSnackBar(
           context,
           content: Text(
@@ -205,6 +210,7 @@ String _mimeTypeForExtension(String extNoDot) => switch (extNoDot) {
   'wav' => 'audio/wav',
   'aiff' || 'aif' => 'audio/aiff',
   'aac' => 'audio/aac',
+  'wma' => 'audio/x-ms-wma',
   _ => 'audio/mpeg',
 };
 
@@ -265,78 +271,96 @@ Future<bool> saveTempTrackToLibrary(
   var finalPath = '';
   String? safFileName;
   var existingSafFile = false;
-  if (isSaf) {
-    final res = await PlatformBridge.createSafFileIfAbsentFromPath(
-      treeUri: settings.downloadTreeUri,
-      relativeDir: '',
-      fileName: fileName,
-      mimeType: _mimeTypeForExtension(formatName),
-      srcPath: tempPath,
-    );
-    finalPath = (res['uri'] as String? ?? '').trim();
-    existingSafFile = res['already_exists'] == true;
-    safFileName = fileName;
-  } else {
-    var baseDir = settings.downloadDirectory.trim();
-    if (baseDir.isEmpty) {
-      final docs = await getApplicationDocumentsDirectory();
-      baseDir = p.join(docs.path, 'Downloads');
-    }
-    final targetDir = Directory(baseDir);
-    await targetDir.create(recursive: true);
-    var dest = File(p.join(targetDir.path, fileName));
-    if (await dest.exists()) {
-      final stem =
-          '$safeArtist - ${safeTitle}_${DateTime.now().millisecondsSinceEpoch}';
-      dest = File(p.join(targetDir.path, '$stem$ext'));
-    }
-    final partial = File(
-      '${dest.path}.${DateTime.now().microsecondsSinceEpoch}.partial',
-    );
-    try {
-      await srcFile.copy(partial.path);
-      if (await partial.length() != srcLen) {
-        throw const FileSystemException('Copied file size mismatch');
+  try {
+    if (isSaf) {
+      final res = await PlatformBridge.createSafFileIfAbsentFromPath(
+        treeUri: settings.downloadTreeUri,
+        relativeDir: '',
+        fileName: fileName,
+        mimeType: _mimeTypeForExtension(formatName),
+        srcPath: tempPath,
+      );
+      finalPath = (res['uri'] as String? ?? '').trim();
+      existingSafFile = res['already_exists'] == true;
+      safFileName = fileName;
+    } else {
+      var baseDir = settings.downloadDirectory.trim();
+      if (baseDir.isEmpty) {
+        final docs = await getApplicationDocumentsDirectory();
+        baseDir = p.join(docs.path, 'Downloads');
       }
-      await partial.rename(dest.path);
-      finalPath = dest.path;
-    } finally {
+      final targetDir = Directory(baseDir);
+      await targetDir.create(recursive: true);
+      var dest = File(p.join(targetDir.path, fileName));
+      if (await dest.exists()) {
+        final stem =
+            '$safeArtist - ${safeTitle}_${DateTime.now().millisecondsSinceEpoch}';
+        dest = File(p.join(targetDir.path, '$stem$ext'));
+      }
+      final partial = File(
+        '${dest.path}.${DateTime.now().microsecondsSinceEpoch}.partial',
+      );
       try {
-        if (await partial.exists()) {
-          await partial.delete();
+        await srcFile.copy(partial.path);
+        if (await partial.length() != srcLen) {
+          throw const FileSystemException('Copied file size mismatch');
         }
-      } catch (_) {}
+        await partial.rename(dest.path);
+        finalPath = dest.path;
+      } finally {
+        try {
+          if (await partial.exists()) {
+            await partial.delete();
+          }
+        } catch (_) {}
+      }
     }
-  }
 
-  if (finalPath.isEmpty) {
+    if (finalPath.isEmpty) {
+      if (context.mounted) {
+        showAppSnackBar(
+          context,
+          content: Text('Could not save "${item.title}" to library folder'),
+        );
+      }
+      return false;
+    }
+
+    final actualQuality = switch (formatName) {
+      'flac' || 'wav' || 'aiff' || 'aif' || 'alac' => 'LOSSLESS',
+      'opus' || 'ogg' || 'webm' => 'OPUS',
+      'm4a' || 'aac' || 'mp4' => 'AAC',
+      'mp3' => 'MP3',
+      'wma' => 'WMA',
+      _ => settings.audioQuality,
+    };
+    final historyItem = DownloadHistoryItem(
+      id: 'ss_${DateTime.now().microsecondsSinceEpoch}',
+      trackName: item.title,
+      artistName: item.artist ?? '',
+      albumName: item.album ?? '',
+      coverUrl: item.artUri?.toString(),
+      filePath: finalPath,
+      storageMode: isSaf ? 'saf' : 'app',
+      downloadTreeUri: isSaf ? settings.downloadTreeUri : null,
+      safRelativeDir: isSaf ? '' : null,
+      safFileName: safFileName,
+      service: 'Smart Shuffle',
+      downloadedAt: DateTime.now(),
+      duration: item.duration?.inSeconds,
+      quality: actualQuality,
+      format: formatName,
+    );
+    await historyNotifier.addToHistory(historyItem, existingFile: existingSafFile);
+  } catch (error) {
     if (context.mounted) {
       showAppSnackBar(
         context,
-        content: Text('Could not save "${item.title}" to library folder'),
+        content: Text('Could not save "${item.title}": $error'),
       );
     }
     return false;
   }
-
-  final historyItem = DownloadHistoryItem(
-    id: 'ss_${DateTime.now().microsecondsSinceEpoch}',
-    trackName: item.title,
-    artistName: item.artist ?? '',
-    albumName: item.album ?? '',
-    coverUrl: item.artUri?.toString(),
-    filePath: finalPath,
-    storageMode: isSaf ? 'saf' : 'app',
-    downloadTreeUri: isSaf ? settings.downloadTreeUri : null,
-    safRelativeDir: isSaf ? '' : null,
-    safFileName: safFileName,
-    service: 'Smart Shuffle',
-    downloadedAt: DateTime.now(),
-    duration: item.duration?.inSeconds,
-    quality: settings.audioQuality,
-    format: formatName,
-  );
-  await historyNotifier.addToHistory(historyItem, existingFile: existingSafFile);
   SmartShuffleDebugLog.instance.log(
     'Save',
     'Saved "${item.title}" to Library in 0s (temp cache copy)',
@@ -355,8 +379,9 @@ final smartShuffleCacheStatsProvider = StreamProvider<TempCacheStats>((
 ) async* {
   final coordinator = ref.watch(smartShuffleCoordinatorProvider);
   await coordinator.initialize();
+  final stream = coordinator.cacheStatsStream;
   yield await coordinator.getCacheStats();
-  yield* coordinator.cacheStatsStream;
+  yield* stream;
 });
 
 final smartShufflePlaylistsProvider =
@@ -399,6 +424,9 @@ class ConnectedSmartShuffleSettingsPage extends ConsumerWidget {
         ],
       ),
     );
+    final verificationBrowserMode = ref.watch(
+      settingsProvider.select((s) => s.extensionVerificationBrowserMode),
+    );
 
     return SmartShuffleSettingsPage(
       config: config,
@@ -409,6 +437,7 @@ class ConnectedSmartShuffleSettingsPage extends ConsumerWidget {
       cacheStatsStream: coordinator.cacheStatsStream,
       onClearCache: coordinator.clearTempCache,
       availableProviders: availableProviders,
+      verificationBrowserMode: verificationBrowserMode,
       onTestConnection: (testConfig) async {
         final result = await coordinator.testAiConnection(testConfig);
         return SmartShuffleKeyTestResult(
@@ -433,6 +462,7 @@ class ConnectedAiPlaylistsPage extends ConsumerStatefulWidget {
 class _ConnectedAiPlaylistsPageState
     extends ConsumerState<ConnectedAiPlaylistsPage> {
   bool _busyPlayback = false;
+  final Set<String> _savingPlaylistIds = <String>{};
 
   @override
   void initState() {
@@ -445,12 +475,12 @@ class _ConnectedAiPlaylistsPageState
     setState(() => _busyPlayback = true);
     try {
       final coordinator = ref.read(smartShuffleCoordinatorProvider);
-      final media = await coordinator.preparePlaylistMedia(
+      final prepared = await coordinator.preparePlaylistMediaWithIndex(
         playlist,
         startIndex: startIndex,
       );
       if (!mounted) return;
-      if (media.isEmpty) {
+      if (prepared.media.isEmpty) {
         showAppSnackBar(
           context,
           content: const Text(
@@ -461,7 +491,19 @@ class _ConnectedAiPlaylistsPageState
       }
       await ref
           .read(musicPlayerControllerProvider)
-          .playAll(media, initialIndex: startIndex.clamp(0, media.length - 1));
+          .playAll(
+            prepared.media,
+            initialIndex: prepared.initialIndex.clamp(
+              0,
+              prepared.media.length - 1,
+            ),
+          );
+    } catch (error) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        content: Text('Could not play playlist: $error'),
+      );
     } finally {
       if (mounted) setState(() => _busyPlayback = false);
     }
@@ -487,64 +529,94 @@ class _ConnectedAiPlaylistsPageState
         context,
         content: Text('Added "${playlist.title}" to queue'),
       );
+    } catch (error) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        content: Text('Could not queue playlist: $error'),
+      );
     } finally {
       if (mounted) setState(() => _busyPlayback = false);
     }
   }
 
   Future<void> _enqueueTrack(SmartShuffleCandidate candidate) async {
-    final coordinator = ref.read(smartShuffleCoordinatorProvider);
-    final media = await coordinator.prepareSingleCandidate(candidate);
-    if (!mounted) return;
-    if (media == null) {
+    if (_busyPlayback) return;
+    setState(() => _busyPlayback = true);
+    try {
+      final coordinator = ref.read(smartShuffleCoordinatorProvider);
+      final media = await coordinator.prepareSingleCandidate(candidate);
+      if (!mounted) return;
+      if (media == null) {
+        showAppSnackBar(
+          context,
+          content: Text('Could not resolve "${candidate.title}"'),
+        );
+        return;
+      }
+      await ref.read(musicPlayerControllerProvider).addToQueue(media);
+      if (!mounted) return;
       showAppSnackBar(
         context,
-        content: Text('Could not resolve "${candidate.title}"'),
+        content: Text('Queued "${candidate.title}"'),
       );
-      return;
+    } catch (error) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        content: Text('Could not queue "${candidate.title}": $error'),
+      );
+    } finally {
+      if (mounted) setState(() => _busyPlayback = false);
     }
-    await ref.read(musicPlayerControllerProvider).addToQueue(media);
-    if (!mounted) return;
-    showAppSnackBar(
-      context,
-      content: Text('Queued "${candidate.title}"'),
-    );
   }
 
   Future<void> _savePlaylist(SmartPlaylist playlist) async {
-    final collections = ref.read(libraryCollectionsProvider.notifier);
-    final playlistId = await collections.createPlaylist(playlist.title);
-    final tracks = [
-      for (final item in playlist.tracks)
-        Track(
-          id: item.id.isNotEmpty ? item.id : item.trackKey,
-          name: item.title,
-          artistName: item.artist,
-          albumName: item.album,
-          coverUrl: item.coverUrl,
-          isrc: item.isrc,
-          duration: item.durationMs != null ? item.durationMs! ~/ 1000 : 0,
-          source: item.source.isNotEmpty ? item.source : 'smart_shuffle',
-          genre: item.genre,
-        ),
-    ];
-    await collections.addTracksToPlaylist(playlistId, tracks);
-    final coordinator = ref.read(smartShuffleCoordinatorProvider);
-    final updated = [
-      for (final entry in coordinator.playlistsNotifier.value)
-        if (entry.id == playlist.id)
-          entry.copyWith(isSavedToLibrary: true)
-        else
-          entry,
-    ];
-    coordinator.playlistsNotifier.value = List<SmartPlaylist>.unmodifiable(
-      updated,
-    );
-    if (!mounted) return;
-    showAppSnackBar(
-      context,
-      content: Text('Saved "${playlist.title}" to Library playlists'),
-    );
+    if (playlist.isSavedToLibrary || _savingPlaylistIds.contains(playlist.id)) {
+      return;
+    }
+    _savingPlaylistIds.add(playlist.id);
+    try {
+      final collections = ref.read(libraryCollectionsProvider.notifier);
+      final playlistId = await collections.createPlaylist(playlist.title);
+      final tracks = [
+        for (final item in playlist.tracks)
+          Track(
+            id: item.id.isNotEmpty ? item.id : item.trackKey,
+            name: item.title,
+            artistName: item.artist,
+            albumName: item.album,
+            coverUrl: item.coverUrl,
+            isrc: item.isrc,
+            duration: item.durationMs != null ? item.durationMs! ~/ 1000 : 0,
+            source: item.source.isNotEmpty ? item.source : 'smart_shuffle',
+            genre: item.genre,
+          ),
+      ];
+      await collections.addTracksToPlaylist(playlistId, tracks);
+      final coordinator = ref.read(smartShuffleCoordinatorProvider);
+      final updated = [
+        for (final entry in coordinator.playlistsNotifier.value)
+          if (entry.id == playlist.id)
+            entry.copyWith(isSavedToLibrary: true)
+          else
+            entry,
+      ];
+      await coordinator.persistPlaylists(updated);
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        content: Text('Saved "${playlist.title}" to Library playlists'),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        content: Text('Could not save "${playlist.title}": $error'),
+      );
+    } finally {
+      _savingPlaylistIds.remove(playlist.id);
+    }
   }
 
   @override
@@ -576,7 +648,7 @@ class _ConnectedAiPlaylistsPageState
                     unawaited(_playPlaylist(playlist, startIndex: index)),
                 onEnqueueTrack: (track) => unawaited(_enqueueTrack(track)),
                 onDismissTrack: (track) {
-                  unawaited(coordinator.dismissCandidate(track));
+                  unawaited(coordinator.dismissTrackFromPlaylists(track));
                   showAppSnackBar(
                     context,
                     content: Text(
@@ -586,6 +658,9 @@ class _ConnectedAiPlaylistsPageState
                 },
                 onSavePlaylist: (playlist) =>
                     unawaited(_savePlaylist(playlist)),
+                onDeletePlaylist: (playlist) =>
+                    unawaited(coordinator.deletePlaylist(playlist.id)),
+                onClearPlaylists: () => unawaited(coordinator.clearPlaylists()),
                 onOpenSettings: () {
                   Navigator.of(context).push(
                     slidePageRoute<void>(

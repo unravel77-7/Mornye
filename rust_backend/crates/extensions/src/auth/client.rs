@@ -73,7 +73,7 @@ impl ExtensionAuth {
                         {
                             record.expires_at = Some(
                                 self.registry.now()
-                                    + i128::from((expires as i64).wrapping_mul(1_000_000_000)),
+                                    + i128::from((expires as i64).saturating_mul(1_000_000_000)),
                             );
                         }
                     }
@@ -294,7 +294,7 @@ impl ExtensionAuth {
         record.authenticated = true;
         if expires > 0.0 {
             record.expires_at = Some(
-                self.registry.now() + i128::from((expires as i64).wrapping_mul(1_000_000_000)),
+                self.registry.now() + i128::from((expires as i64).saturating_mul(1_000_000_000)),
             );
         }
         record.verifier = Zeroizing::default();

@@ -58,6 +58,7 @@ impl DeezerClient {
     }
 
     pub fn get_track(&self, id: &str, check: &Check<'_>) -> Result<TrackMetadata, ResolverError> {
+        let id = validate_id(id)?;
         let track: Track =
             self.get_json(&format!("https://api.deezer.com/2.0/track/{id}"), check)?;
         Ok(track.metadata())
@@ -129,12 +130,39 @@ impl DeezerClient {
     }
 }
 
+pub(super) fn validate_id(id: &str) -> Result<&str, ResolverError> {
+    if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
+        Ok(id)
+    } else {
+        Err(ResolverError::Failed("invalid Deezer ID".into()))
+    }
+}
+
+pub(super) fn validate_isrc(isrc: &str) -> Result<&str, ResolverError> {
+    if !isrc.is_empty() && isrc.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        Ok(isrc)
+    } else {
+        Err(ResolverError::Failed("invalid ISRC".into()))
+    }
+}
+
+pub(super) fn validate_next_url(next: &str) -> bool {
+    url::Url::parse(next).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url
+                .host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("api.deezer.com"))
+            && url.port_or_known_default() == Some(443)
+    })
+}
+
 impl MetadataLookup for DeezerClient {
     fn search_by_isrc(
         &self,
         isrc: &str,
         check: &Check<'_>,
     ) -> Result<TrackMetadata, ResolverError> {
+        let isrc = validate_isrc(isrc)?;
         let track = self.get_json::<Track>(
             &format!("https://api.deezer.com/2.0/track/isrc:{isrc}"),
             check,

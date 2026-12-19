@@ -637,10 +637,14 @@ internal object NativeFinalizationPolicy {
         return trimmed
     }
 
+    private val safeExtensionPattern = Regex("^\\.[a-z0-9]+$")
+
     internal fun normalizeExtension(extension: String?): String {
         val trimmed = extension?.trim().orEmpty()
         if (trimmed.isEmpty()) return ""
+        if (trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..")) return ""
         val lower = trimmed.lowercase(Locale.ROOT)
-        return if (lower.startsWith(".")) lower else ".$lower"
+        val normalized = if (lower.startsWith(".")) lower else ".$lower"
+        return if (safeExtensionPattern.matches(normalized)) normalized else ""
     }
 }

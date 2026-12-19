@@ -303,8 +303,9 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OpenAudioFiles(const std::vector<std::string>& paths) {
   flutter::EncodableList files;
   for (const auto& path : paths) {
-    // Keep protocol callbacks in app_links, and reject command-line flags.
-    if (path.rfind("file:", 0) == 0 || path.rfind("\\\\", 0) == 0 ||
+    // Keep protocol callbacks in app_links, and reject command-line flags and UNC paths.
+    if (path.rfind("\\\\", 0) == 0) continue;
+    if (path.rfind("file:", 0) == 0 ||
         (path.size() >= 3 && path[1] == ':' &&
          (path[2] == '\\' || path[2] == '/'))) {
       files.emplace_back(path);

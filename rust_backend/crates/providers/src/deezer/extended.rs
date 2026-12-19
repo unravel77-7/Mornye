@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 impl DeezerClient {
     pub fn get_track_album_id(&self, id: &str, check: &Check<'_>) -> Result<String, ResolverError> {
+        let id = super::validate_id(id)?;
         match self.coalesced(&format!("track_album:{id}"), check, || {
             let track: Track =
                 self.get_json(&format!("https://api.deezer.com/2.0/track/{id}"), check)?;
@@ -26,6 +27,7 @@ impl DeezerClient {
         if id.is_empty() {
             return Err(ResolverError::Failed("empty album ID".into()));
         }
+        let id = super::validate_id(id)?;
         match self.coalesced(&format!("album_meta:{id}"), check, || {
             let album: FullAlbum = self
                 .get_json(&format!("https://api.deezer.com/2.0/album/{id}"), check)

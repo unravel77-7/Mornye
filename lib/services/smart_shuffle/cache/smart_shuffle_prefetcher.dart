@@ -39,6 +39,7 @@ class SmartShufflePrefetcher {
   String? _inFlightWindowKey;
   Future<List<SmartShuffleCandidate>>? _inFlightFuture;
   Future<void> _pinChain = Future<void>.value();
+  int _resetGeneration = 0;
 
   String? get activeTrackKey => _activeTrackKey;
   Set<String> get prefetchedTrackKeys => Set<String>.unmodifiable(_prefetchedKeys);
@@ -78,7 +79,14 @@ class SmartShufflePrefetcher {
   /// until [failureCooldown] expires.
   void markFailed(String trackKey) {
     if (trackKey.trim().isEmpty) return;
-    _failedAt[trackKey] = _now();
+    final now = _now();
+    if (_failedAt.length >= 256) {
+      _failedAt.removeWhere((_, time) => now.difference(time) >= failureCooldown);
+      while (_failedAt.length >= 256) {
+        _failedAt.remove(_failedAt.keys.first);
+      }
+    }
+    _failedAt[trackKey] = now;
   }
 
   /// Clears failure cooldown for [trackKey], or all cooldowns when omitted.
@@ -152,7 +160,22 @@ class SmartShufflePrefetcher {
     final windowKey = _buildWindowKey(activeTrackKey, upcomingCandidates);
     final cachedWindow = _verifiedWindows[windowKey];
     if (cachedWindow != null && cachedWindow.isNotEmpty) {
-      return cachedWindow;
+      var allStillPresent = true;
+      for (final item in cachedWindow) {
+        final local = item.cachedLocalPath;
+        if (local == null || local.isEmpty) {
+          allStillPresent = false;
+          break;
+        }
+        if (!local.startsWith('content://') &&
+            !local.startsWith('network://') &&
+            !await File(local).exists()) {
+          allStillPresent = false;
+          break;
+        }
+      }
+      if (allStillPresent) return cachedWindow;
+      _verifiedWindows.remove(windowKey);
     }
 
     if (upcomingCandidates.every((c) => isOnFailureCooldown(c.trackKey))) {
@@ -166,7 +189,9 @@ class SmartShufflePrefetcher {
     final aheadCount = config.prefetchAheadCount > 0
         ? config.prefetchAheadCount.clamp(3, 8)
         : SmartShuffleConfig.defaultPrefetchAheadCount;
+    final resetGen = _resetGeneration;
     final future = _runPrefetchWindow(
+      resetGen: resetGen,
       windowKey: windowKey,
       activeTrackKey: activeTrackKey,
       candidates: upcomingCandidates,
@@ -193,6 +218,7 @@ class SmartShufflePrefetcher {
     required SmartShuffleConfig config,
     int? maxCount,
     bool raceFastest = false,
+    bool Function()? isCancelled,
     Future<void> Function(SmartShuffleCandidate verified)? onVerified,
   }) async {
     final targetCount =
@@ -217,14 +243,22 @@ class SmartShufflePrefetcher {
     }
     if (eligible.isEmpty) return const <SmartShuffleCandidate>[];
 
+    final resetGen = _resetGeneration;
     final verified = <SmartShuffleCandidate>[];
     var cursor = 0;
     final workerCount = eligible.length < 3 ? eligible.length : 3;
+    // Prevent a 3x3 download storm: only race multiple providers when a single
+    // worker is verifying (e.g. PlayNow / maxCount == 1).
+    final effectiveRaceFastest = raceFastest && (workerCount == 1 || targetCount == 1);
+    final effectiveWorkers = effectiveRaceFastest ? 1 : workerCount;
     Future<void> onVerifiedChain = Future<void>.value();
+
+    bool isStopped() =>
+        _resetGeneration != resetGen || (isCancelled?.call() == true);
 
     Future<void> worker() async {
       while (true) {
-        if (verified.length >= targetCount) return;
+        if (isStopped() || verified.length >= targetCount) return;
         final idx = cursor++;
         if (idx >= eligible.length) return;
         final candidate = eligible[idx];
@@ -233,8 +267,10 @@ class SmartShufflePrefetcher {
         final playablePath = await _verifySingleCandidate(
           candidate,
           config,
-          raceFastest: raceFastest,
+          raceFastest: effectiveRaceFastest,
+          isCancelled: isStopped,
         );
+        if (isStopped()) return;
         if (playablePath == null) {
           markFailed(trackKey);
           if (candidate.id.isNotEmpty && candidate.id != trackKey) {
@@ -249,19 +285,25 @@ class SmartShufflePrefetcher {
         );
         verified.add(resolvedCandidate);
         onVerifiedChain = onVerifiedChain.then((_) async {
-          await _enqueuePinUpdate(() async {
-            _prefetchedKeys.add(resolvedCandidate.trackKey);
-            await _reconcilePinsLocked();
-          });
-          if (onVerified != null) {
-            await onVerified(resolvedCandidate);
+          if (isStopped()) return;
+          try {
+            await _enqueuePinUpdate(() async {
+              if (_resetGeneration != resetGen) return;
+              _prefetchedKeys.add(resolvedCandidate.trackKey);
+              await _reconcilePinsLocked();
+            });
+            if (onVerified != null && !isStopped()) {
+              await onVerified(resolvedCandidate);
+            }
+          } catch (error) {
+            _log.w('onVerified callback failed (${resolvedCandidate.title}): $error');
           }
         });
         await onVerifiedChain;
       }
     }
 
-    await Future.wait([for (var w = 0; w < workerCount; w++) worker()]);
+    await Future.wait([for (var w = 0; w < effectiveWorkers; w++) worker()]);
     await onVerifiedChain;
     return verified;
   }
@@ -284,6 +326,7 @@ class SmartShufflePrefetcher {
 
   /// Unpins prefetcher-owned entries and clears in-memory tracking state.
   Future<void> reset() {
+    _resetGeneration++;
     _verifiedWindows.clear();
     _failedAt.clear();
     _inFlightWindowKey = null;
@@ -296,6 +339,7 @@ class SmartShufflePrefetcher {
   }
 
   Future<List<SmartShuffleCandidate>> _runPrefetchWindow({
+    required int resetGen,
     required String windowKey,
     required String activeTrackKey,
     required List<SmartShuffleCandidate> candidates,
@@ -306,19 +350,22 @@ class SmartShufflePrefetcher {
       candidates: candidates,
       config: config,
       maxCount: targetCount,
+      isCancelled: () => _resetGeneration != resetGen,
     );
+    if (_resetGeneration != resetGen) {
+      return const <SmartShuffleCandidate>[];
+    }
 
     await _enqueuePinUpdate(() async {
+      if (_resetGeneration != resetGen) return;
       if (_activeTrackKey == null || _activeTrackKey == activeTrackKey) {
         _activeTrackKey = activeTrackKey;
       }
-      _prefetchedKeys
-        ..clear()
-        ..addAll(verified.map((c) => c.trackKey));
+      _prefetchedKeys.addAll(verified.map((c) => c.trackKey));
       await _reconcilePinsLocked();
     });
 
-    if (verified.isNotEmpty) {
+    if (verified.isNotEmpty && _resetGeneration == resetGen) {
       if (_verifiedWindows.length >= 16) {
         _verifiedWindows.remove(_verifiedWindows.keys.first);
       }
@@ -333,6 +380,7 @@ class SmartShufflePrefetcher {
     SmartShuffleCandidate candidate,
     SmartShuffleConfig config, {
     bool raceFastest = false,
+    bool Function()? isCancelled,
   }) async {
     try {
       final path = await _resolver.resolvePlayableSource(
@@ -340,6 +388,7 @@ class SmartShufflePrefetcher {
         cache: _cache,
         config: config,
         raceFastest: raceFastest,
+        isCancelled: isCancelled,
       );
       if (path == null || path.trim().isEmpty) {
         _log.d('Candidate unavailable during verify-before-queue: ${candidate.title}');
@@ -377,9 +426,10 @@ class SmartShufflePrefetcher {
     };
 
     for (final key in desired) {
-      if (_pinnedByPrefetcher.add(key)) {
+      if (!_pinnedByPrefetcher.contains(key)) {
         try {
           await _cache.pin(key);
+          _pinnedByPrefetcher.add(key);
         } catch (error) {
           _log.w('Failed to pin cache key $key: $error');
         }
@@ -417,7 +467,6 @@ class SmartShufflePrefetcher {
     List<SmartShuffleCandidate> candidates,
   ) {
     final candidateKeys = candidates
-        .take(5)
         .map((c) => c.trackKey)
         .join('|');
     return '$activeTrackKey::$candidateKeys';

@@ -49,9 +49,13 @@ internal class WavPackDsdSource private constructor(private var handle: Long) : 
 
     override fun seek(positionUs: Long, encoding: String): Long {
         val group = if (encoding == "dop") 2 else 4
-        cursor = (positionUs.coerceIn(0, durationUs) * rate / 8_000_000 / group * group).coerceAtMost(bytesPerChannel)
+        val clampedUs = positionUs.coerceIn(0, durationUs)
+        val seconds = clampedUs / 1_000_000
+        val micros = clampedUs % 1_000_000
+        val bits = seconds * rate + (micros * rate) / 1_000_000
+        cursor = (bits / 8 / group * group).coerceAtMost(bytesPerChannel)
         if (cursor < bytesPerChannel) NativeAudio.seekWavPack(handle, cursor)
-        return cursor * 8_000_000 / rate
+        return (cursor / rate) * 8_000_000 + ((cursor % rate) * 8_000_000) / rate
     }
 
     override fun readFrames(encoding: String, subslot: Int, maxFrames: Int): ByteArray? {

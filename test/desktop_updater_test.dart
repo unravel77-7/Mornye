@@ -30,7 +30,10 @@ const _desktopAssetNames = [
 
 List<ReleaseAsset> _assets(Iterable<String> names) => [
   for (final name in names)
-    ReleaseAsset(name: name, url: 'https://example.test/$name'),
+    ReleaseAsset(
+      name: name,
+      url: 'https://github.com/mornyeapp/Mornye/releases/download/$_version/$name',
+    ),
 ];
 
 const _appImageHost = UpdateHost(
@@ -211,10 +214,14 @@ void main() {
       'prerelease': false,
       'body': '- Desktop builds',
       'published_at': '2026-10-20T00:00:00Z',
-      'html_url': 'https://example.test/releases/$_version',
+      'html_url': 'https://github.com/mornyeapp/Mornye/releases/tag/$_version',
       'assets': [
         for (final name in _desktopAssetNames)
-          {'name': name, 'browser_download_url': 'https://example.test/$name'},
+          {
+            'name': name,
+            'browser_download_url':
+                'https://github.com/mornyeapp/Mornye/releases/download/$_version/$name',
+          },
       ],
     };
 
@@ -281,7 +288,10 @@ void main() {
       final update = await checker(_appImageHost).checkForUpdate();
       expect(update?.installKind, UpdateInstallKind.linuxAppImage);
       expect(update?.assetName, 'Mornye-$_version-linux-x86_64.AppImage');
-      expect(update?.checksumsUrl, 'https://example.test/SHA256SUMS.txt');
+      expect(
+        update?.checksumsUrl,
+        'https://github.com/mornyeapp/Mornye/releases/download/$_version/SHA256SUMS.txt',
+      );
       expect(update?.appImagePath, _appImageHost.appImagePath);
       expect(update?.apkDownloadUrl, isNull);
       expect(update?.hasDesktopPackage, isTrue);
@@ -298,7 +308,10 @@ void main() {
       expect(update?.installKind, UpdateInstallKind.releasePage);
       expect(update?.assetUrl, isNull);
       expect(update?.hasDesktopPackage, isFalse);
-      expect(update?.downloadUrl, 'https://example.test/releases/$_version');
+      expect(
+        update?.downloadUrl,
+        'https://github.com/mornyeapp/Mornye/releases/tag/$_version',
+      );
     });
 
     test('Windows gets the installer', () async {
@@ -326,16 +339,22 @@ void main() {
       if (await temp.exists()) await temp.delete(recursive: true);
     });
 
-    UpdateInfo info({String? digest, bool withChecksums = true}) => UpdateInfo(
+    UpdateInfo info({
+      String? digest,
+      bool withChecksums = true,
+      String? assetUrl,
+    }) => UpdateInfo(
       version: '5.3.0',
       changelog: '',
-      downloadUrl: 'https://example.test/releases/$_version',
+      downloadUrl: 'https://github.com/mornyeapp/Mornye/releases/tag/$_version',
       installKind: UpdateInstallKind.linuxAppImage,
       assetName: assetName,
-      assetUrl: 'https://example.test/$assetName',
+      assetUrl:
+          assetUrl ??
+          'https://github.com/mornyeapp/Mornye/releases/download/$_version/$assetName',
       assetSha256: digest,
       checksumsUrl: withChecksums
-          ? 'https://example.test/SHA256SUMS.txt'
+          ? 'https://github.com/mornyeapp/Mornye/releases/download/$_version/SHA256SUMS.txt'
           : null,
       appImagePath: '${temp.path}/Mornye.AppImage',
     );
@@ -434,6 +453,28 @@ void main() {
         updater.download(info(withChecksums: false)),
         throwsA(isA<DesktopUpdateException>()),
       );
+    });
+
+    test('rejects a package from a disallowed host', () async {
+      var requests = 0;
+      final updater = DesktopUpdater(
+        client: MockClient((request) async {
+          requests++;
+          return http.Response.bytes(payload, 200);
+        }),
+        downloadDirectory: temp,
+      );
+      await expectLater(
+        updater.download(
+          info(
+            digest: payloadSha,
+            withChecksums: false,
+            assetUrl: 'https://example.test/$assetName',
+          ),
+        ),
+        throwsA(isA<DesktopUpdateException>()),
+      );
+      expect(requests, 0);
     });
 
     test('replaces the AppImage in place', () async {

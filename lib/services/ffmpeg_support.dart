@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit_config.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/media_information.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/return_code.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:mornye/services/ffmpeg_desktop.dart';
 import 'package:mornye/services/ffmpeg_metadata_input.dart';
@@ -153,7 +155,34 @@ class FFmpegOutputPlan {
 
 /// Owns output reservation, cleanup and publication after successful execution.
 abstract final class FFmpegOutput {
-  static int _tempCounter = 0;
+  static final Random _secureRandom = Random.secure();
+  static final RegExp _safeExtensionPattern = RegExp(r'^\.[a-zA-Z0-9]+$');
+
+  static String _validatedExtension(String extension) {
+    final trimmed = extension.trim();
+    if (trimmed.contains('/') ||
+        trimmed.contains(r'\') ||
+        trimmed.contains('..')) {
+      throw ArgumentError.value(
+        extension,
+        'extension',
+        'Invalid path characters in extension',
+      );
+    }
+    final ext = trimmed.startsWith('.') ? trimmed : '.$trimmed';
+    if (!_safeExtensionPattern.hasMatch(ext)) {
+      throw ArgumentError.value(
+        extension,
+        'extension',
+        'Extension must be alphanumeric',
+      );
+    }
+    return ext;
+  }
+
+  static String _randomToken() =>
+      '${_secureRandom.nextInt(1 << 32).toRadixString(16).padLeft(8, '0')}'
+      '${_secureRandom.nextInt(1 << 32).toRadixString(16).padLeft(8, '0')}';
 
   static bool samePath(String first, String second) {
     final firstPath = File(first).absolute.path;
@@ -191,18 +220,27 @@ abstract final class FFmpegOutput {
     String extension, {
     required bool deleteOriginal,
   }) async {
-    final ext = extension.startsWith('.') ? extension : '.$extension';
+    final ext = _validatedExtension(extension);
     final file = File(inputPath);
-    final name = file.uri.pathSegments.last;
-    final dot = name.lastIndexOf('.');
-    final base = dot > 0 ? name.substring(0, dot) : name;
-    final requested = '${file.parent.path}${Platform.pathSeparator}$base$ext';
+    final parentDir = p.normalize(p.absolute(file.parent.path));
+    final base = p.basenameWithoutExtension(file.path);
+    final requested = p.normalize(p.join(parentDir, '$base$ext'));
+    if (!p.isWithin(parentDir, requested)) {
+      throw ArgumentError.value(
+        extension,
+        'extension',
+        'Output path escapes input directory',
+      );
+    }
     if (samePath(requested, inputPath) && deleteOriginal) {
       // No leading dot: some file systems keep a dot name's hidden attribute
       // through the rename onto the song. Library scans skip `.partial.<ext>`.
       return FFmpegOutputPlan(
         workingPath: await reserve(
-          '${file.parent.path}${Platform.pathSeparator}$base.mornye-${DateTime.now().microsecondsSinceEpoch}.partial$ext',
+          p.join(
+            parentDir,
+            '$base.mornye-${DateTime.now().microsecondsSinceEpoch}-${_randomToken()}.partial$ext',
+          ),
         ),
         finalPath: inputPath,
       );
@@ -213,9 +251,8 @@ abstract final class FFmpegOutput {
 
   static Future<String> tempPath(String extension) async {
     final directory = await getTemporaryDirectory();
-    final ext = extension.startsWith('.') ? extension : '.$extension';
-    _tempCounter = (_tempCounter + 1) & 0x7fffffff;
-    return '${directory.path}${Platform.pathSeparator}temp_embed_${DateTime.now().microsecondsSinceEpoch}_${pid}_$_tempCounter$ext';
+    final ext = _validatedExtension(extension);
+    return p.join(directory.path, 'temp_embed_${_randomToken()}$ext');
   }
 
   static Future<void> cleanup(String path) async {
