@@ -9,6 +9,7 @@ import 'package:material_3_expressive/material_3_expressive.dart'
 import 'package:mornye/services/app_orientation.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/page_transitions.dart' show PageScalePolicy;
 
 /// Hero tag shared by the mini player artwork and the full player artwork so
 /// the cover visually expands when the player opens.
@@ -55,6 +56,7 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
     this.initialOpenProgress = 0,
     this.initialOpenVelocity = 0,
     this.miniPlayerHeader,
+    this.openingCover,
   }) : super(
          fullscreenDialog: true,
          settings: const RouteSettings(name: fullPlayerRouteName),
@@ -84,6 +86,27 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
   /// top edge while fading out during the first frames (and back in on close).
   final WidgetBuilder? miniPlayerHeader;
 
+  /// The Mornye cover that rises out of the mini player's onto the page's
+  /// own as the player grows, once the page's resting cover is known.
+  final WidgetBuilder? openingCover;
+
+  /// Where [openingCover] lands, while it rises.
+  Rect? _openCoverTo;
+
+  /// The shadow under the Mornye player's square cover, which the rising
+  /// cover takes on as it goes.
+  static const coverShadow = BoxShadow(
+    color: Color(0x40000000),
+    blurRadius: 28,
+    offset: Offset(0, 16),
+  );
+
+  bool get _coverRises =>
+      _openCoverTo != null &&
+      _openFrom != null &&
+      (_openLinear || controller?.status == AnimationStatus.forward) &&
+      (controller?.value ?? 1) < 1;
+
   /// How far a full predictive back swipe shrinks the player toward the
   /// mini player before the person lets go.
   static const _backGesturePreview = 0.25;
@@ -101,6 +124,32 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
   /// The drag preview and the route that takes it over share it.
   static double handoverBarOpacity(double open) =>
       (1 - open / _contentFrom).clamp(0.0, 1.0);
+
+  /// Where the Mornye player last drew its square cover at rest, and on what
+  /// size of page: a drag up the mini player carries its cover there.
+  static ({Size size, Rect bounds})? _restingCover;
+
+  /// The player's resting cover on a page of [size], when it is known.
+  static Rect? restingCoverFor(Size size) =>
+      _restingCover?.size == size ? _restingCover!.bounds : null;
+
+  @visibleForTesting
+  static set debugRestingCover(({Size size, Rect bounds})? value) =>
+      _restingCover = value;
+
+  void _noteRestingCover() {
+    final size = _overlaySize;
+    final cover = readArtwork?.call();
+    if (size == null ||
+        cover == null ||
+        cover.fullBleed ||
+        !(controller?.isCompleted ?? false) ||
+        // The lyrics and queue pages' small cover is not where it opens.
+        cover.bounds.width < size.width / 2) {
+      return;
+    }
+    _restingCover = (size: size, bounds: cover.bounds);
+  }
 
   /// The cover flight of a player that grows out of the mini player, for
   /// the player's own Hero. Null keeps the default flight.
@@ -173,6 +222,8 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
   /// full bleed cover stays until the page starts to fade ([_coverSwap]):
   /// the copy is narrower at once and would bare the page beside it.
   double get pageArtworkOpacity => switch (_dismissArtwork?.fullBleed) {
+    // The route's copy is rising onto it.
+    null when _coverRises => 0,
     null => 1,
     false => 0,
     true => 1 - _coverSwap.transform(_dismissProgress),
@@ -192,7 +243,8 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
 
   /// A drag closed the player, which then lands with a bounce.
   bool _draggedShut = false;
-  _LandingSimulation? _landing;
+  _SurfaceSimulation? _landing;
+  _SurfaceSimulation? _opening;
 
   /// How far open the surface was when its dismissal began.
   double _dismissOpen = 1;
@@ -283,6 +335,14 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
     // shows the route offstage, where [animation] reads as completed.
     controller!.addStatusListener((status) {
       if (status.isCompleted) {
+        _opening = null;
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _noteRestingCover(),
+        );
+        if (_openCoverTo != null) {
+          _openCoverTo = null;
+          coverLanding.value = false;
+        }
         _openFrom = null;
         // Only a handoff ends here. A drag on the open page also reaches
         // this value, under the finger, and keeps following it.
@@ -317,6 +377,11 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
       if (from != null && !from.surface.isEmpty) {
         _openFrom = from;
         _openSize = _overlaySize;
+        if (openingCover != null && _openSize != null) {
+          _openCoverTo = restingCoverFor(_openSize!);
+          // The bar's own cover is the one on its way.
+          if (_openCoverTo != null) coverLanding.value = true;
+        }
       }
     }
     if (initialOpenProgress > 0 && !_reduceMotion) {
@@ -352,7 +417,7 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
   void _followLanding() {
     final landing = _landing;
     if (landing == null) return;
-    final dip = landing.past / _dismissStartValue * _dismissTravel;
+    final dip = -landing.position / _dismissStartValue * _dismissTravel;
     landingDip.value = dip > 0 ? dip : 0;
   }
 
@@ -405,8 +470,11 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
 
   /// Full-screen slides run directly on a spring simulation in both styles
   /// (Mornye's slow spring or Material's critically damped full-screen spring),
-  /// so the controller's value is the page's position.
-  bool get _usesSpringSlide => morph == null;
+  /// so the controller's value is the page's position. A Mornye player that
+  /// is not growing out of the bar slides that way too.
+  bool get _usesSpringSlide =>
+      morph == null ||
+      (_openFrom == null && (navigator?.context.isMornye ?? false));
 
   SpringDescription _slideSpring(BuildContext? context) =>
       context != null && context.isMornye
@@ -446,18 +514,26 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
     final spring = _slideSpring(context);
     if (forward) {
       if (_openLinear && morph != null) {
-        return _spring(
-          MotionPace.spring(M3EMotion.expressiveSpatialDefault.toDescription()),
+        final opening = _spring(
+          context != null && context.isMornye
+              ? MornyeMotion.standardSpring
+              : MotionPace.spring(
+                  M3EMotion.expressiveSpatialDefault.toDescription(),
+                ),
           1,
           velocity,
         );
+        if (context != null && !context.isMornye && _openFrom != null) {
+          return _opening = _SurfaceSimulation(opening);
+        }
+        return opening;
       }
       return _usesSpringSlide ? _spring(spring, 1, velocity) : null;
     }
     if (context != null && context.isMornye) {
       // A player dragged shut lands on the mini player with its weight.
       if (_draggedShut && _dismissTarget != null) {
-        return _landing = _LandingSimulation(
+        return _landing = _SurfaceSimulation(
           SpringSimulation(
             MornyeMotion.landingSpring,
             controller!.value,
@@ -481,10 +557,18 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
     );
   }
 
+  double _openingGeometry(double value) {
+    if (!_openLinear) return morph!.curve.transform(value);
+    final position = _opening?.position;
+    return _openValue(
+      value == 1 && position != null && position > 1 ? position : value,
+    );
+  }
+
   Rect _openRect(Size size, double value) => Rect.lerp(
     _openFrom!.surface,
     Offset.zero & size,
-    _openLinear ? _openValue(value) : morph!.curve.transform(value),
+    _openingGeometry(value),
   )!;
 
   // A touch that began before the player closed still ends afterwards.
@@ -499,6 +583,10 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
     if (_openFrom != null) {
       // A drag takes over a player still growing: it continues as the slide.
       _openFrom = null;
+      if (_openCoverTo != null) {
+        _openCoverTo = null;
+        coverLanding.value = false;
+      }
       _openLinear = false;
       _openFromProgress = 0;
       controller?.value = 1;
@@ -616,6 +704,18 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
     morph == null ? _HeldAfterPop(this, fade) : _SurfaceContent(this),
   );
 
+  /// The Mornye player's content, which shows throughout except after a
+  /// drag up: its preview carried only the cover, and the rest fades in.
+  late final Animation<double> handoffContentOpacity = animation!.drive(
+    _HandoffContent(this),
+  );
+
+  /// How far a closing player has come onto the mini player, and zero until
+  /// it closes: a landing cover turns into the bar's own picture on it.
+  late final Animation<double> landingProgress = animation!.drive(
+    _Landing(this),
+  );
+
   bool get _reduceMotion {
     final context = navigator?.context;
     return context != null &&
@@ -641,6 +741,11 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
     final opening = _openFrom != null && _openSize == size
         ? _openRect(size, _dismissStartValue)
         : null;
+    // A cover still rising lands from where it is.
+    final risen = _coverRises
+        ? Rect.lerp(_openFrom!.artwork, _openCoverTo, _dismissOpen)
+        : null;
+    _openCoverTo = null;
     _openFrom = null;
     if (opening != null) {
       _dismissStart = opening;
@@ -656,7 +761,14 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
     _dismissSize = size;
     _dismissTravel = target.surface.top - _dismissStart!.top;
     _dismissTarget = target;
-    _dismissArtwork = readArtwork?.call();
+    _dismissArtwork = switch (readArtwork?.call()) {
+      final art? when risen != null => (
+        bounds: risen,
+        child: art.child,
+        fullBleed: art.fullBleed,
+      ),
+      final art => art,
+    };
     coverLanding.value = _dismissArtwork != null;
     _shrinking = this;
     return true;
@@ -669,9 +781,7 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
     to,
     _dismissTarget != null
         ? _dismissOpen * value / _dismissStartValue
-        : _openLinear
-        ? _openValue(value)
-        : morph!.curve.transform(value),
+        : _openingGeometry(value),
   );
 
   /// The landing cover flight at [time] (0 as closing starts): from where the
@@ -833,6 +943,8 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
               .clamp(0.0, 1.0);
       if (scrim > 0) scrimOpacity = scrim * open;
       bounds = _openRect(size, animation.value);
+      // Mornye's capsule rounds off into the full page.
+      if (context.isMornye) radius = _capsuleRadius * (1 - open);
       // The mini player hands over in the surface's first frames. After a
       // drag the surface is already solid, as the preview drew it, and only
       // then carries the bar's copy: over a see-through surface the real bar
@@ -848,6 +960,23 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
             opacity: headerOpacity,
           );
         }
+      }
+      if (_coverRises) {
+        final corner = BorderRadius.circular(6 + 6 * open);
+        cover = Positioned.fromRect(
+          rect: Rect.lerp(_openFrom!.artwork, _openCoverTo, open)!,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: corner,
+              boxShadow: [BoxShadow.lerp(null, coverShadow, open)!],
+            ),
+            child: ClipRRect(
+              key: const ValueKey('player-rising-cover'),
+              borderRadius: corner,
+              child: openingCover!(context),
+            ),
+          ),
+        );
       }
     } else {
       final reversing = animation.status == AnimationStatus.reverse;
@@ -881,6 +1010,7 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
               : ColoredBox(color: Colors.black.withValues(alpha: scrimOpacity)),
         ),
         _surface(
+          context: context,
           bounds: bounds,
           size: size,
           radius: radius,
@@ -978,6 +1108,29 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
   /// The Mornye mini player's corner, which the page keeps while it moves.
   static const _capsuleRadius = 32.0;
 
+  /// Scale from the top left so the drag preview grows just as the player
+  /// does after the handoff, including on small GPUs.
+  static Widget growingPage({
+    required BuildContext context,
+    required Size size,
+    required double width,
+    required Widget child,
+  }) => OverflowBox(
+    alignment: Alignment.topLeft,
+    minWidth: size.width,
+    maxWidth: size.width,
+    minHeight: size.height,
+    maxHeight: size.height,
+    child: Transform.scale(
+      scale: width / size.width,
+      alignment: Alignment.topLeft,
+      filterQuality: width == size.width
+          ? null
+          : PageScalePolicy.filterFor(context),
+      child: child,
+    ),
+  );
+
   /// The corner of a page whose top edge is [top] below the screen's: square
   /// at rest, round within the corner's own length of leaving.
   double _pageRadius(BuildContext context, double top) =>
@@ -987,6 +1140,7 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
   /// their height, so its layout never changes while the surface moves.
   /// Without [bounds] it fills the route unclipped and unscaled.
   Widget _surface({
+    required BuildContext context,
     required Rect? bounds,
     required Size size,
     required double radius,
@@ -995,7 +1149,11 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
   }) {
     final surface = ClipRRect(
       key: const ValueKey('player-surface'),
-      clipBehavior: bounds == null ? Clip.none : Clip.antiAlias,
+      clipBehavior: bounds == null
+          ? Clip.none
+          : radius == 0
+          ? Clip.hardEdge
+          : Clip.antiAlias,
       borderRadius: BorderRadius.circular(radius),
       child: OverflowBox(
         alignment: Alignment.topLeft,
@@ -1010,11 +1168,10 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
           child: Transform.scale(
             scale: bounds == null ? 1 : bounds.width / size.width,
             alignment: Alignment.topLeft,
-            // Scaled as a picture, so its text is not drawn again at a new
-            // size on every frame.
+            // Use the same scaling path as the drag preview.
             filterQuality: bounds == null || bounds.width == size.width
                 ? null
-                : FilterQuality.low,
+                : PageScalePolicy.filterFor(context),
             child: child,
           ),
         ),
@@ -1026,22 +1183,17 @@ class NowPlayingRoute extends PageRoute<void> with SteadyStartRoute<void> {
   }
 }
 
-/// A closing spring that remembers how far it is past its end, which the
-/// route's controller clamps away.
-class _LandingSimulation extends Simulation {
-  _LandingSimulation(this._spring) : super(tolerance: _spring.tolerance);
+/// The surface and its artwork can follow the spring past the bounds of
+/// the route controller. Opacity and the Navigator still use its 0..1 value.
+class _SurfaceSimulation extends Simulation {
+  _SurfaceSimulation(this._spring) : super(tolerance: _spring.tolerance);
 
   final SpringSimulation _spring;
 
-  /// How far past closed, in the controller's units.
-  double past = 0;
+  double position = 0;
 
   @override
-  double x(double time) {
-    final x = _spring.x(time);
-    past = x < 0 ? -x : 0;
-    return x;
-  }
+  double x(double time) => position = _spring.x(time);
 
   @override
   double dx(double time) => _spring.dx(time);
@@ -1058,6 +1210,26 @@ class _HeldAfterPop extends Animatable<double> {
 
   @override
   double transform(double t) => fade.transform(route._poppedAt ?? t);
+}
+
+class _HandoffContent extends Animatable<double> {
+  _HandoffContent(this.route);
+
+  final NowPlayingRoute route;
+
+  @override
+  double transform(double t) =>
+      route._openLinear ? (t / 0.5).clamp(0.0, 1.0) : 1;
+}
+
+class _Landing extends Animatable<double> {
+  _Landing(this.route);
+
+  final NowPlayingRoute route;
+
+  @override
+  double transform(double t) =>
+      route._dismissTarget == null ? 0 : route._dismissProgress;
 }
 
 class _SurfaceContent extends Animatable<double> {

@@ -9,7 +9,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:mornye/constants/app_info.dart';
 import 'package:mornye/services/history_database.dart';
+import 'package:mornye/services/history_row_mapper.dart';
+import 'package:mornye/services/library_database.dart';
+import 'package:mornye/services/library_schema.dart';
 import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/sqlite_helpers.dart' as sqlite;
 import 'package:mornye/services/sqlite_native_snapshot.dart';
 import 'package:mornye/services/user_profile_store.dart';
 import 'package:mornye/utils/file_access.dart';
@@ -18,6 +22,16 @@ import 'package:mornye/utils/native_platform_name.dart';
 
 typedef BackupHistoryPageLoader =
     Future<List<Map<String, dynamic>>> Function(int limit, int offset);
+
+/// How a restore treats the download history already on this device. The
+/// names are the native import job's modes.
+enum HistoryRestoreMode {
+  /// Keeps current downloads; backup entries replace those with their id.
+  merge,
+
+  /// Clears current downloads first.
+  replace,
+}
 
 Future<void> _writeBackupMetadataInBackground(
   String path,
@@ -96,6 +110,10 @@ class BackupBundle {
 
   /// The audiobook folders, as `AudiobooksNotifier.exportJson` wrote them.
   final Map<String, dynamic> audiobooks;
+
+  /// The extracted listening statistics and learning, as
+  /// `writeLearningFile` wrote them; null in a backup without them.
+  final String? learningPath;
   final bool hasHistory;
   final String? _historyNdjsonPath;
   final int? _historyCount;
@@ -113,6 +131,7 @@ class BackupBundle {
     this.radio = const {},
     this.podcasts = const {},
     this.audiobooks = const {},
+    this.learningPath,
     this.profile,
     this.hasHistory = true,
     String? historyNdjsonPath,
@@ -124,6 +143,7 @@ class BackupBundle {
 
   bool get hasSettings => settings != null && settings!.isNotEmpty;
   bool get hasCollections => collections.isNotEmpty;
+  bool get hasLearning => learningPath != null;
   int get historyCount => _historyCount ?? history.length;
 
   Stream<Map<String, dynamic>> streamHistory() async* {
@@ -199,7 +219,13 @@ class BackupService {
   static const int _maxAllCoversBytes = 256 << 20;
   static const int _maxProfilePhotoBytes = 2 << 20;
   static const String _profilePhotoEntry = 'profile/avatar.png';
+  static const int _maxLearningBytes = 256 << 20;
 
+  /// The entry with listening statistics and what recommendations learned.
+  static const String learningEntry = 'learning.ndjson';
+
+  /// [writeLearning] writes the learning entry to the path it is given; null
+  /// leaves the entry out.
   static Future<File> writeBackupArchive({
     required Map<String, dynamic>? settings,
     required BackupHistoryPageLoader loadHistoryPage,
@@ -214,6 +240,7 @@ class BackupService {
     Map<String, dynamic> radio = const {},
     Map<String, dynamic> podcasts = const {},
     Map<String, dynamic> audiobooks = const {},
+    Future<void> Function(String path)? writeLearning,
   }) async {
     if (collectionsJson != null && collections.isNotEmpty) {
       throw ArgumentError('Provide collections as a map or encoded JSON');
@@ -228,6 +255,7 @@ class BackupService {
     ).create(recursive: true);
     final historyFile = File(p.join(staging.path, 'history.ndjson'));
     final metadataFile = File(p.join(staging.path, 'metadata.json'));
+    final learningFile = File(p.join(staging.path, learningEntry));
     final partFile = File('${output.path}.part');
 
     try {
@@ -301,11 +329,15 @@ class BackupService {
         collectionsJson: collectionsJson,
       );
 
+      if (writeLearning != null) await writeLearning(learningFile.path);
+
       if (await partFile.exists()) await partFile.delete();
       final archiveFiles = <({String path, String name, bool store})>[
         (path: metadataFile.path, name: 'metadata.json', store: false),
         if (includeHistory)
           (path: historyFile.path, name: 'history.ndjson', store: false),
+        if (writeLearning != null)
+          (path: learningFile.path, name: learningEntry, store: false),
         if (photoPath != null)
           (path: photoPath, name: _profilePhotoEntry, store: true),
       ];
@@ -401,16 +433,32 @@ class BackupService {
 
   /// Called inside the history notifier's write queue. Native work uses a
   /// private database; the live SQLite owner publishes the complete result.
-  static Future<void> restoreHistory(BackupBundle bundle) async {
+  /// [mode] merge keeps current downloads; backup entries replace same ids.
+  static Future<void> restoreHistory(
+    BackupBundle bundle, {
+    HistoryRestoreMode mode = HistoryRestoreMode.merge,
+  }) async {
     if (!bundle.hasHistory) return;
+    // Another device's document URIs only match local files, so this path
+    // always merges.
+    if (!Platform.isAndroid &&
+        await bundle.streamHistory().any(
+          (item) => isContentUri(item['filePath'] as String?),
+        )) {
+      final library = await LibraryDatabase.instance.openWithHistory();
+      await mergeDocumentHistory(library, bundle);
+      return;
+    }
     final database = await HistoryDatabase.instance.database;
     if (PlatformBridge.supportsCoreBackend &&
         bundle._historyNdjsonPath != null) {
-      await restoreNativeHistory(database, bundle);
+      await restoreNativeHistory(database, bundle, mode: mode);
       return;
     }
     // Desktop and legacy in-memory callers retain the established codec.
-    await HistoryDatabase.instance.clearAll();
+    if (mode == HistoryRestoreMode.replace) {
+      await HistoryDatabase.instance.clearAll();
+    }
     var batch = <Map<String, dynamic>>[];
     await for (final item in bundle.streamHistory()) {
       batch.add(item);
@@ -420,6 +468,97 @@ class BackupService {
     }
     if (batch.isNotEmpty) await HistoryDatabase.instance.upsertBatch(batch);
   }
+
+  @visibleForTesting
+  static Future<void> mergeDocumentHistory(
+    Database library,
+    BackupBundle bundle,
+  ) => sqlite.transactionWithBusyRetry(library, (txn) async {
+    var count = 0;
+    await for (final record in bundle.streamHistory()) {
+      count++;
+      final row = HistoryRowMapper.jsonToDbRow(record);
+      var path = row['file_path'] as String? ?? '';
+      if (isContentUri(path)) {
+        // Require the same release and recording. Two local candidates
+        // are ambiguous even if their tags match.
+        if ((row['track_name'] as String? ?? '').trim().isEmpty ||
+            (row['album_name'] as String? ?? '').trim().isEmpty) {
+          continue;
+        }
+        final isrc = row['isrc_norm'] as String;
+        final candidates = await txn.rawQuery(
+          '''
+          SELECT file_path, format, bit_depth, sample_rate, bitrate, isrc
+          FROM ${LibrarySchema.visibleView} WHERE album_key = ? AND match_key = ?
+          ''',
+          [row['album_key'], row['match_key']],
+        );
+        final files = <Map<String, Object?>>[];
+        for (final candidate in candidates) {
+          final candidateIsrc = HistoryDatabase.normalizeIsrc(
+            candidate['isrc'] as String?,
+          );
+          if (isrc.isNotEmpty &&
+              candidateIsrc.isNotEmpty &&
+              isrc != candidateIsrc) {
+            continue;
+          }
+          final local = candidate['file_path'] as String;
+          if (p.isAbsolute(local) && await File(local).exists()) {
+            files.add(candidate);
+            if (files.length > 1) break;
+          }
+        }
+        if (files.length != 1) continue;
+        for (final field in [
+          'file_path',
+          'format',
+          'bit_depth',
+          'sample_rate',
+          'bitrate',
+        ]) {
+          row[field] = files.single[field];
+        }
+        path = row['file_path'] as String;
+        row.addAll({
+          'origin_file_path': null,
+          'storage_mode': null,
+          'download_tree_uri': null,
+          'saf_relative_dir': null,
+          'saf_file_name': null,
+          'saf_repaired': 0,
+          'quality': null,
+        });
+      } else if (!path.startsWith('network://') &&
+          !(p.isAbsolute(path) && await File(path).exists())) {
+        continue;
+      }
+      final existing = await txn.rawQuery(
+        'SELECT file_path FROM history_db.history WHERE id = ? OR file_path = ?',
+        [row['id'], path],
+      );
+      if (existing.any((old) => !isContentUri(old['file_path'] as String?))) {
+        continue;
+      }
+      final batch = txn.batch();
+      batch.insert(
+        'history_db.history',
+        row,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      sqlite.putPathKeysInBatch(
+        batch,
+        'history_db.history_path_keys',
+        row['id'] as String,
+        path,
+      );
+      await batch.commit(noResult: true);
+    }
+    if (bundle._historyCount != null && count != bundle._historyCount) {
+      throw const FormatException('Incomplete history restore');
+    }
+  });
 
   @visibleForTesting
   static Future<int> exportNativeHistory(Database database, String path) async {
@@ -463,18 +602,20 @@ class BackupService {
   @visibleForTesting
   static Future<void> restoreNativeHistory(
     Database database,
-    BackupBundle bundle,
-  ) async {
+    BackupBundle bundle, {
+    HistoryRestoreMode mode = HistoryRestoreMode.merge,
+  }) async {
     final staging = await Directory.systemTemp.createTemp('history-restore-');
     var detached = true;
     try {
       final snapshotPath = p.join(staging.path, 'history.db');
+      // A merge starts from the current rows; the snapshot is published whole.
       await createNativeSqliteSnapshot(
         database,
         snapshotPath,
         tables: const ['history', 'history_path_keys'],
         version: HistoryDatabase.schemaVersion,
-        copyRows: false,
+        copyRows: mode == HistoryRestoreMode.merge,
       );
       final result = await PlatformBridge.runNativeDataJob({
         'operation': 'backup_history_import',
@@ -483,7 +624,7 @@ class BackupService {
         if (bundle._historyCount != null)
           'expected_count': bundle._historyCount,
         'platform': nativePlatformName(),
-        'mode': 'replace',
+        'mode': mode.name,
       });
       if (result['committed'] != true) {
         throw const FormatException('Incomplete native history restore');
@@ -622,6 +763,7 @@ class BackupService {
           radio: _mapOrEmpty(data['radio']),
           podcasts: _mapOrEmpty(data['podcasts']),
           audiobooks: _mapOrEmpty(data['audiobooks']),
+          learningPath: result['learning_path'] as String?,
           temporaryDirectoryPath: stagingPath,
         );
       });
@@ -664,9 +806,12 @@ class BackupService {
       archive = ZipDecoder().decodeStream(input);
       final metadataEntry = archive.find('metadata.json');
       final historyEntry = archive.find('history.ndjson');
+      final learningArchiveEntry = archive.find(learningEntry);
       if (metadataEntry == null ||
           metadataEntry.size > _maxMetadataBytes ||
-          (historyEntry != null && historyEntry.size > _maxHistoryBytes)) {
+          (historyEntry != null && historyEntry.size > _maxHistoryBytes) ||
+          (learningArchiveEntry != null &&
+              learningArchiveEntry.size > _maxLearningBytes)) {
         return null;
       }
       final rootRaw = jsonDecode(utf8.decode(metadataEntry.content));
@@ -694,6 +839,11 @@ class BackupService {
       if (historyEntry != null) {
         historyPath = p.join(extractionDir.path, 'history.ndjson');
         writeArchiveEntry(historyEntry, OutputFileStream(historyPath));
+      }
+      String? learningPath;
+      if (learningArchiveEntry != null) {
+        learningPath = p.join(extractionDir.path, learningEntry);
+        writeArchiveEntry(learningArchiveEntry, OutputFileStream(learningPath));
       }
 
       final restoredCovers = <String, dynamic>{};
@@ -770,6 +920,7 @@ class BackupService {
         radio: _mapOrEmpty(data['radio']),
         podcasts: _mapOrEmpty(data['podcasts']),
         audiobooks: _mapOrEmpty(data['audiobooks']),
+        learningPath: learningPath,
         temporaryDirectoryPath: extractionDir.path,
       );
     } catch (e) {

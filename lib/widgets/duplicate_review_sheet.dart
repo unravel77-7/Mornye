@@ -1,10 +1,20 @@
 import 'dart:async';
 
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show CupertinoColors, CupertinoDynamicColor, CupertinoIcons;
 import 'package:material_ui/material_ui.dart';
+import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/app_loading_indicator.dart';
+import 'package:mornye/widgets/desktop/desktop_info_section.dart'
+    show desktopInfoNoteStyle;
+import 'package:mornye/widgets/desktop/desktop_page_controls.dart'
+    show DesktopGlyphButton, DesktopHairline, DesktopTextAction;
+import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart';
 import 'package:mornye/widgets/expressive_button.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -13,6 +23,7 @@ import 'package:mornye/providers/download_history_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
 import 'package:mornye/providers/song_leftovers_provider.dart';
 import 'package:mornye/services/downloaded_embedded_cover_resolver.dart';
+import 'package:mornye/services/batch_work.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/utils/duplicate_cleanup_policy.dart';
 import 'package:mornye/utils/logger.dart';
@@ -127,64 +138,126 @@ class _DuplicateReviewSheetState extends ConsumerState<DuplicateReviewSheet> {
     }
   }
 
-  Future<bool> _confirmDelete(String message) async {
+  Future<bool> _confirmDelete(String message, DuplicateCleanupPlan plan) async {
+    final l10n = context.l10n;
     final confirmed = await showAppConfirmDialog(
       context,
-      title: context.l10n.dialogDeleteSelectedTitle,
-      message: message,
-      confirmLabel: context.l10n.dialogDelete,
+      title: l10n.dialogDeleteSelectedTitle,
+      content: SizedBox(
+        width: 400,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.45,
+          ),
+          child: ListView.builder(
+            shrinkWrap: true,
+            primary: false,
+            padding: EdgeInsets.zero,
+            itemCount: plan.groupCount + 1,
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return Text('$message\n\n${l10n.duplicatesVerificationNote}');
+              }
+              final group = plan.groups[index - 1];
+              return Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      group.retainedEntries.first.trackName,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    Text(l10n.duplicatesKeep),
+                    for (final entry in group.retainedEntries)
+                      Text(_displayPath(entry.filePath)),
+                    const SizedBox(height: 8),
+                    Text(
+                      l10n.dialogDelete,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                    for (final entry in group.entriesToDelete)
+                      Text(_displayPath(entry.filePath)),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+      confirmLabel: l10n.dialogDelete,
       destructive: true,
       errorConfirm: true,
     );
     return confirmed && mounted;
   }
 
-  Future<void> _deleteEntries(
-    List<IsrcDuplicateEntry> entries, {
-    required List<IsrcDuplicateEntry> retainedEntries,
-  }) async {
+  Future<void> _deleteEntries(DuplicateCleanupPlan plan) async {
     final historyNotifier = ref.read(downloadHistoryProvider.notifier);
-    final deleted = await deleteReviewedDuplicateCopies(
-      entries: entries,
-      retainedEntries: retainedEntries,
-      deleteFile: ref.read(songLeftoversProvider).delete,
-      removePhysicalFile: (path) async {
-        // A download may also be indexed by a scan. Clear both references so
-        // playlist resolution by ISRC finds the surviving file, not a ghost.
-        await historyNotifier.removePhysicalFiles([path]);
-        await _localLibraryNotifier.removePhysicalFiles([path]);
-      },
-      removeIndexEntry: (entry) async {
-        if (entry.source == 'downloaded') {
-          await historyNotifier.removeFromHistory(entry.id);
-        } else {
-          await LibraryDatabase.instance.deleteByPath(entry.filePath);
-          _deletedLocalRows = true;
-        }
-      },
+    final route = ModalRoute.of(context);
+    final l10n = context.l10n;
+    final work = BatchWork(
+      title: l10n.linkFileDeleting,
+      total: plan.groupCount,
+      single: plan.entriesToDelete.length > 1,
+      l10n: l10n,
     );
+    final delete = ref.read(songLeftoversProvider).deleteDuplicate;
+    final failed = await work.run(() async {
+      final (:deleted, :skipped) = await deleteReviewedDuplicateCopies(
+        plan: plan,
+        cancelled: () => work.cancelled || !mounted || route?.isActive == false,
+        onProgress: (current, total) {
+          work.update(current: current);
+          setState(() {
+            _noticeIsError = false;
+            _notice = context.l10n.duplicatesChecking(current, total);
+          });
+        },
+        deleteFile: delete,
+        removePhysicalFile: (path) async {
+          // A download may also be indexed by a scan. Clear both references so
+          // playlist resolution by ISRC finds the surviving file, not a ghost.
+          await historyNotifier.removePhysicalFiles([path]);
+          await _localLibraryNotifier.removePhysicalFiles([path]);
+        },
+        removeIndexEntry: (entry) async {
+          if (entry.source == 'downloaded') {
+            await historyNotifier.removeFromHistory(entry.id);
+          } else {
+            await LibraryDatabase.instance.deleteByPath(entry.filePath);
+            _deletedLocalRows = true;
+          }
+        },
+      );
+      if (!mounted || route?.isActive == false) work.cancel();
+      final failed = plan.entriesToDelete.length - deleted;
+      work.failed = deleted == 0 && failed > 0;
+      work.summary = [
+        if (deleted > 0 || failed == 0) l10n.snackbarDeletedTracks(deleted),
+        if (failed > 0) l10n.duplicatesCopiesNotDeleted(failed),
+        if (skipped > 0) l10n.duplicatesVerificationFailed,
+      ].join('\n');
+      return failed;
+    });
     if (!mounted) return;
-    final failed = entries.length - deleted;
-    _notice = [
-      if (deleted > 0 || failed == 0)
-        context.l10n.snackbarDeletedTracks(deleted),
-      if (failed > 0) context.l10n.duplicatesCopiesNotDeleted(failed),
-    ].join('\n');
+    _notice = work.summary;
     _noticeIsError = failed > 0;
     _reload();
   }
 
   Future<void> _confirmAndDelete({
     required String message,
-    required List<IsrcDuplicateEntry> entries,
-    required List<IsrcDuplicateEntry> retainedEntries,
+    required DuplicateCleanupPlan plan,
   }) async {
-    if (_deleteActionInProgress || entries.isEmpty) return;
+    if (_deleteActionInProgress || plan.groups.isEmpty) return;
     setState(() => _deleteActionInProgress = true);
     try {
-      final confirmed = await _confirmDelete(message);
+      final confirmed = await _confirmDelete(message, plan);
       if (confirmed) {
-        await _deleteEntries(entries, retainedEntries: retainedEntries);
+        await _deleteEntries(plan);
       }
     } catch (error) {
       if (mounted) {
@@ -200,14 +273,13 @@ class _DuplicateReviewSheetState extends ConsumerState<DuplicateReviewSheet> {
   }
 
   Future<void> _keepBest(IsrcDuplicateGroup group) async {
-    final toDelete = group.entries.sublist(1);
+    final plan = buildKeepBestAllDuplicatePlan([group]);
     await _confirmAndDelete(
       message: context.l10n.duplicatesKeepBestMessage(
-        toDelete.length,
+        plan.entriesToDelete.length,
         group.entries.first.trackName,
       ),
-      entries: toDelete,
-      retainedEntries: [group.entries.first],
+      plan: plan,
     );
   }
 
@@ -218,8 +290,7 @@ class _DuplicateReviewSheetState extends ConsumerState<DuplicateReviewSheet> {
         plan.entriesToDelete.length,
         plan.groupCount,
       ),
-      entries: plan.entriesToDelete,
-      retainedEntries: plan.retainedEntries,
+      plan: plan,
     );
   }
 
@@ -229,13 +300,7 @@ class _DuplicateReviewSheetState extends ConsumerState<DuplicateReviewSheet> {
   ) async {
     await _confirmAndDelete(
       message: context.l10n.duplicatesDeleteCopyMessage(entry.trackName),
-      entries: [entry],
-      retainedEntries: group.entries
-          .where(
-            (candidate) =>
-                candidate.source != entry.source || candidate.id != entry.id,
-          )
-          .toList(growable: false),
+      plan: buildDeleteCopyPlan(group, entry),
     );
   }
 
@@ -245,6 +310,9 @@ class _DuplicateReviewSheetState extends ConsumerState<DuplicateReviewSheet> {
     return FutureBuilder<List<IsrcDuplicateGroup>>(
       future: _groupsFuture,
       builder: (context, snapshot) {
+        if (context.isMornye && isDesktopPlatform) {
+          return _desktop(context, snapshot);
+        }
         if (snapshot.connectionState != ConnectionState.done) {
           return const Padding(
             padding: EdgeInsets.all(32),
@@ -307,6 +375,207 @@ class _DuplicateReviewSheetState extends ConsumerState<DuplicateReviewSheet> {
           },
         );
       },
+    );
+  }
+
+  /// The review on a computer panel: each song a 13 pt heading with Keep
+  /// best at its end over plain rows for its copies, and the panel's push
+  /// buttons at the bottom right.
+  Widget _desktop(
+    BuildContext context,
+    AsyncSnapshot<List<IsrcDuplicateGroup>> snapshot,
+  ) {
+    final l10n = context.l10n;
+    final colors = Theme.of(context).colorScheme;
+    final gutter = context.tokens.gapXl;
+    final gray = desktopInfoNoteStyle(context);
+    final groups = snapshot.data ?? const <IsrcDuplicateGroup>[];
+    final done = snapshot.connectionState == ConnectionState.done;
+    final notice = _notice;
+    Widget quiet(String text) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 18),
+      child: Text(text, textAlign: TextAlign.center, style: gray),
+    );
+    final Widget body;
+    if (!done) {
+      body = const Padding(
+        padding: EdgeInsets.all(18),
+        child: Center(
+          heightFactor: 1,
+          child: AppLoadingIndicator(size: 16, strokeWidth: 2),
+        ),
+      );
+    } else if (snapshot.hasError) {
+      body = quiet(context.friendlyError(snapshot.error!));
+    } else if (groups.isEmpty) {
+      body = quiet(l10n.duplicatesEmpty);
+    } else {
+      body = ListView.builder(
+        shrinkWrap: groups.length <= 12,
+        padding: EdgeInsets.zero,
+        itemCount: groups.length,
+        itemBuilder: (context, index) => _desktopGroup(
+          context,
+          groups[index],
+          last: index == groups.length - 1,
+        ),
+      );
+    }
+    return Padding(
+      key: const ValueKey('duplicate-review-desktop'),
+      padding: EdgeInsets.symmetric(horizontal: gutter),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (notice != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                notice,
+                style: gray.copyWith(
+                  color: _noticeIsError ? colors.error : colors.onSurface,
+                ),
+              ),
+            ),
+          if (done && !snapshot.hasError && groups.isNotEmpty)
+            const DesktopHairline(),
+          Flexible(child: body),
+          if (done && !snapshot.hasError && groups.isNotEmpty)
+            const DesktopHairline(),
+          DesktopSheetButtons(
+            children: [
+              if (done && snapshot.hasError)
+                DesktopPushButton(label: l10n.dialogRetry, onPressed: _reload)
+              else if (groups.isNotEmpty)
+                DesktopPushButton(
+                  label: l10n.duplicatesKeepBestAll,
+                  destructive: true,
+                  busy: _deleteActionInProgress,
+                  onPressed: _deleteActionInProgress
+                      ? null
+                      : () => _keepBestAll(groups),
+                ),
+              DesktopPushButton(
+                label: l10n.dialogDone,
+                accent: true,
+                onPressed: () => Navigator.maybePop(context),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _desktopGroup(
+    BuildContext context,
+    IsrcDuplicateGroup group, {
+    required bool last,
+  }) {
+    final l10n = context.l10n;
+    final colors = Theme.of(context).colorScheme;
+    final first = group.entries.first;
+    final busy = _deleteActionInProgress;
+    final red = CupertinoDynamicColor.resolve(
+      CupertinoColors.systemRed,
+      context,
+    );
+    const indent = 16.0;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      first.trackName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 16 / 13,
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                    Text(
+                      [
+                        first.artistName,
+                        group.isrc,
+                      ].where((part) => part.trim().isNotEmpty).join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 14 / 11,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              DesktopTextAction(
+                label: l10n.duplicatesKeepBest,
+                onPressed: busy ? null : () => _keepBest(group),
+              ),
+            ],
+          ),
+        ),
+        for (var i = 0; i < group.entries.length; i++) ...[
+          const DesktopHairline(indent: indent),
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(indent, 6, 0, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _qualityLabel(group.entries[i]),
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 16 / 13,
+                          color: colors.onSurface,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      Text(
+                        _displayPath(group.entries[i].filePath),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 14 / 11,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                DesktopGlyphButton(
+                  icon: CupertinoIcons.trash,
+                  label: l10n.dialogDelete,
+                  color: red,
+                  onPressed: busy
+                      ? null
+                      : () => _deleteSingle(group, group.entries[i]),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (!last) ...[const SizedBox(height: 4), const DesktopHairline()],
+      ],
     );
   }
 

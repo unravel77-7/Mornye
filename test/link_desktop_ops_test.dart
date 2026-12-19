@@ -9,6 +9,7 @@ import 'package:mornye/services/link/desktop/link_desktop_ops.dart';
 import 'package:mornye/services/link/desktop/link_player.dart';
 import 'package:mornye/services/link/link_host_router.dart';
 import 'package:mornye/services/link/link_protocol.dart';
+import 'package:mornye/services/playable_media.dart';
 
 import 'support/link_desktop_fakes.dart';
 
@@ -424,6 +425,70 @@ void main() {
     });
   });
 
+  group('songs of a network source', () {
+    late List<String> asked;
+    late Future<PlayableMedia?> Function(TrackRef ref) lookup;
+
+    setUp(() {
+      asked = [];
+      lookup = (ref) async {
+        asked.add(ref.title);
+        return PlayableMedia(
+          id: 'row',
+          source: 'network://source/song.flac',
+          title: ref.title,
+          artist: ref.artist,
+          album: '',
+        );
+      };
+      LinkDesktopOps(
+        player: player,
+        downloads: downloads,
+        downloadItems: () => items,
+        openUrl: (url) async {},
+        index: () => index,
+        desktopName: () => 'Studio',
+        networkPlayable: (ref) => lookup(ref),
+      ).register(router);
+    });
+
+    test('plays a song the catalog index lacks from the Library', () async {
+      final result = await call(LinkOps.handoffPlay, {
+        'queue': [
+          {'title': 'On a network source', 'artist': 'Nobody'},
+        ],
+      });
+      expect(result, containsPair('missing', isEmpty));
+      expect(result, containsPair('resolved', 1));
+      expect(player.playedQueue!.single.source, 'network://source/song.flac');
+      expect(asked, ['On a network source']);
+    });
+
+    test('asks only for songs the catalog does not have', () async {
+      await call(LinkOps.handoffPlay, {
+        'queue': [
+          {'title': 'Title a', 'artist': 'Artist a'},
+          {'title': 'On a network source', 'artist': 'Nobody'},
+        ],
+      });
+      expect(player.playedQueue!.length, 2);
+      expect(asked, ['On a network source']);
+    });
+
+    test('a failed lookup leaves the song missing', () async {
+      lookup = (ref) async => throw StateError('database closed');
+      final result = await call(LinkOps.handoffPlay, {
+        'queue': [
+          {'title': 'On a network source', 'artist': 'Nobody'},
+        ],
+      });
+      expect(result, {
+        'resolved': 0,
+        'missing': [0],
+      });
+    });
+  });
+
   group('songs a phone uploaded', () {
     const fileId = '0123456789abcdef0123456789abcdef';
     late Directory dir;
@@ -543,6 +608,63 @@ void main() {
         ],
       });
       expect(player.playedQueue!.single.source, '/music/a.flac');
+    });
+
+    test('a smaller copy plays only where the song itself is not', () async {
+      const copied = 'cccccccccccccccccccccccccccccccc';
+      final copy = '${dir.path}/$copied.$linkUploadCopyExtension';
+      await File(copy).writeAsBytes([1]);
+      await File(
+        '${dir.path}/$fileId.$linkUploadCopyExtension',
+      ).writeAsBytes([1]);
+      final files = await linkReceivedFiles(dir.path);
+      expect(files[fileId], '${dir.path}/$fileId.flac');
+      expect(files[copied], copy);
+
+      // The check names the entries it would play from a copy.
+      final result = await call(LinkOps.handoffPlay, {
+        'queue': [phoneSong('The song'), phoneSong('A copy', id: copied)],
+        'check': true,
+      });
+      expect(result, {
+        'resolved': 2,
+        'missing': <int>[],
+        'copies': [1],
+      });
+    });
+
+    test('the song on its way wins over a copy received before', () async {
+      final streams = <String, String>{};
+      final arriving = LinkArrivingFiles(
+        register: (path, {required url, required done}) => streams[path] = url,
+      );
+      addTearDown(arriving.close);
+      await File('${dir.path}/$fileId.flac').delete();
+      await File(
+        '${dir.path}/$fileId.$linkUploadCopyExtension',
+      ).writeAsBytes([1]);
+      LinkDesktopOps(
+        player: player,
+        downloads: downloads,
+        downloadItems: () => items,
+        openUrl: (url) async {},
+        index: () => index,
+        desktopName: () => 'Studio',
+        receivedDir: () => received,
+        arriving: arriving,
+      ).register(router);
+
+      await call(LinkOps.handoffPlay, {
+        'queue': [phoneSong('Sent again')],
+        'index': 0,
+        'arriving': [
+          {'name': '$fileId.flac', 'size': 4000000},
+        ],
+      });
+      expect(
+        player.playedQueue!.single.source,
+        '${dir.path}${Platform.pathSeparator}$fileId.flac',
+      );
     });
 
     test('append queues more songs while that handoff plays', () async {

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mornye/services/dolby_audio_file.dart' show isMedia3AudioFile;
 import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/services/windows_media_playback_deck.dart';
 
@@ -201,6 +202,14 @@ void main() {
         await isDolbyAudioFile(write('lossless.m4a', _mp4('alac'))),
         isFalse,
       );
+      expect(
+        await isMedia3AudioFile(write('lossless.m4a', _mp4('alac'))),
+        isTrue,
+      );
+      expect(
+        await isMedia3AudioFile(write('stereo.m4a', _mp4('mp4a'))),
+        isFalse,
+      );
     });
 
     test('reads the track, not the tags or the cover', () async {
@@ -238,6 +247,9 @@ void main() {
 
     test('finds Dolby codec IDs in Matroska files', () async {
       final header = [0x1a, 0x45, 0xdf, 0xa3, ...List.filled(64, 0)];
+      final alac = write('lossless.mka', [...header, ...'A_ALAC'.codeUnits]);
+      expect(await isDolbyAudioFile(alac), isFalse);
+      expect(await isMedia3AudioFile(alac), isTrue);
       expect(
         await isDolbyAudioFile(
           write('atmos.mka', [...header, ...'A_EAC3'.codeUnits]),
@@ -258,6 +270,20 @@ void main() {
       );
     });
 
+    test('tells E-AC-3 from AC-4', () async {
+      expect(
+        await dolbyCodecOf(write('atmos.m4a', _mp4('ec-3'))),
+        DolbyCodec.eac3,
+      );
+      expect(
+        await dolbyCodecOf(write('atmos.mp4', _mp4('ac-4'))),
+        DolbyCodec.ac4,
+      );
+      expect(await dolbyCodecOf('${directory.path}/song.EC3'), DolbyCodec.eac3);
+      expect(await dolbyCodecOf('${directory.path}/song.ac4'), DolbyCodec.ac4);
+      expect(await dolbyCodecOf(write('stereo.m4a', _mp4('mp4a'))), isNull);
+    });
+
     test('trusts raw Dolby extensions and refuses everything else', () async {
       for (final name in ['song.ec3', 'song.EAC3', 'song.ac4']) {
         expect(await isDolbyAudioFile('${directory.path}/$name'), isTrue);
@@ -274,18 +300,33 @@ void main() {
     late WindowsDolbyEngineDeck deck;
     Object? windowsConfigureError;
     Object? windowsLoadError;
+    WindowsDolbySupport? support;
+    var supportAsked = 0;
 
-    Future<bool> dolby(String path) async =>
-        path.endsWith('.m4a') || path.endsWith('.ac4');
+    Future<DolbyCodec?> codec(String path) async => path.endsWith('.m4a')
+        ? DolbyCodec.eac3
+        : path.endsWith('.ac4')
+        ? DolbyCodec.ac4
+        : null;
 
     setUp(() {
       mpv = _Deck('mpv');
       windows = [];
       windowsConfigureError = null;
       windowsLoadError = null;
+      support = const WindowsDolbySupport(
+        dolbyDigitalPlus: true,
+        ac4: true,
+        spatialSound: true,
+      );
+      supportAsked = 0;
       deck = WindowsDolbyEngineDeck(
         mpv: mpv,
-        isDolby: dolby,
+        dolbyCodec: codec,
+        loadSupport: () async {
+          supportAsked++;
+          return support;
+        },
         createWindowsMedia: () {
           final created = _Deck('windows')
             ..configureError = windowsConfigureError
@@ -328,22 +369,48 @@ void main() {
       },
     );
 
+    test('the setting keeps Dolby songs on libmpv', () async {
+      playbackWindowsDolbyEngine.value = false;
+      await deck.setFileSource('/atmos.m4a');
+      expect(deck.activeDeck, same(mpv));
+      expect(windows, isEmpty);
+      expect(mpv.calls.last, 'file /atmos.m4a');
+    });
+
     test(
-      'the setting and exclusive output keep Dolby songs on libmpv',
+      'with exclusive output Dolby songs still play through Windows',
       () async {
-        playbackWindowsDolbyEngine.value = false;
-        await deck.setFileSource('/atmos.m4a');
+        playbackExclusiveOutput.value = true;
+        await deck.setFileSource('/song.flac');
         expect(deck.activeDeck, same(mpv));
 
-        playbackWindowsDolbyEngine.value = true;
+        await deck.setFileSource('/atmos.m4a');
+        expect(deck.activeDeck, same(windows.single));
+        expect(windows.single.calls, contains('file /atmos.m4a'));
+        // libmpv stopped, so it lets go of the exclusive device.
+        expect(mpv.calls, contains('stop'));
+
+        await deck.setFileSource('/song.flac');
+        expect(deck.activeDeck, same(mpv));
+        expect(windows.single.disposed, isTrue);
+      },
+    );
+
+    test(
+      'a device libmpv still holds plays that song through libmpv once',
+      () async {
         playbackExclusiveOutput.value = true;
+        windowsLoadError = const WindowsOutputBusy();
         await deck.setFileSource('/atmos.m4a');
         expect(deck.activeDeck, same(mpv));
-        expect(windows, isEmpty);
-        expect(
-          mpv.calls.where((call) => call == 'file /atmos.m4a'),
-          hasLength(2),
-        );
+        expect(mpv.calls.last, 'file /atmos.m4a');
+        expect(windows.single.disposed, isTrue);
+
+        // Windows gets the song again next time.
+        windowsLoadError = null;
+        await deck.setFileSource('/atmos.m4a');
+        expect(deck.activeDeck, same(windows.last));
+        expect(windows, hasLength(2));
       },
     );
 
@@ -387,6 +454,56 @@ void main() {
       expect(mpv.calls.last, 'file /other.ac4');
     });
 
+    test('E-AC-3 without the Windows decoder plays through libmpv', () async {
+      support = const WindowsDolbySupport(
+        dolbyDigitalPlus: false,
+        ac4: true,
+        spatialSound: true,
+      );
+      await deck.setFileSource('/atmos.m4a');
+      expect(deck.activeDeck, same(mpv));
+      expect(windows, isEmpty);
+      expect(mpv.calls.last, 'file /atmos.m4a');
+    });
+
+    test('AC-4 without a decoder fails with the reason', () async {
+      support = const WindowsDolbySupport(
+        dolbyDigitalPlus: true,
+        ac4: false,
+        spatialSound: true,
+      );
+      for (var index = 0; index < 512; index++) {
+        await deck.queueNextSource(
+          '/track-$index.flac',
+          volume: 1,
+          onStarted: () {},
+        );
+      }
+      await expectLater(
+        deck.setFileSource('/song.ac4'),
+        throwsA(isA<DolbyDecoderMissing>()),
+      );
+      expect(windows, isEmpty);
+      expect(mpv.calls, isNot(contains('file /song.ac4')));
+      expect(
+        await deck.queueNextSource('/song.ac4', volume: 1, onStarted: () {}),
+        isFalse,
+      );
+
+      // E-AC-3 still plays through Windows, and the decoders were asked
+      // once.
+      await deck.setFileSource('/atmos.m4a');
+      expect(deck.activeDeck, same(windows.single));
+      expect(supportAsked, 1);
+    });
+
+    test('unknown decoders still offer Dolby songs to Windows', () async {
+      support = null;
+      await deck.setFileSource('/song.ac4');
+      expect(deck.activeDeck, same(windows.single));
+      expect(windows.single.calls, contains('file /song.ac4'));
+    });
+
     test('Dolby songs are not queued on libmpv', () async {
       await deck.setFileSource('/song.flac');
       var started = 0;
@@ -410,6 +527,61 @@ void main() {
         'queue /next.flac',
       ]);
       expect(started, 0);
+    });
+  });
+
+  group('WindowsMediaPlaybackDeck output', () {
+    const channel = MethodChannel('com.zarz.mornye/windows_media_player');
+    late List<String> calls;
+    late int waits;
+    late bool closed;
+    late WindowsMediaPlaybackDeck deck;
+
+    setUp(() {
+      calls = [];
+      waits = 0;
+      closed = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call.method);
+            return null;
+          });
+      deck = WindowsMediaPlaybackDeck(
+        playerId: 'test',
+        beforeOutput: () async {
+          waits++;
+          return closed;
+        },
+      );
+    });
+
+    tearDown(() async {
+      await deck.dispose();
+      playbackExclusiveOutput.value = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    test('waits for libmpv only with exclusive output on', () async {
+      await deck.configureOutput();
+      expect(waits, 0);
+      expect(calls, contains('create'));
+
+      playbackExclusiveOutput.value = true;
+      await deck.configureOutput();
+      expect(waits, 1);
+    });
+
+    test('a device libmpv still holds fails the next song', () async {
+      playbackExclusiveOutput.value = true;
+      closed = false;
+      await deck.configureOutput();
+      expect(calls, isEmpty);
+      await expectLater(
+        deck.setFileSource('/atmos.m4a'),
+        throwsA(isA<WindowsOutputBusy>()),
+      );
+      expect(calls, isNot(contains('setSource')));
     });
   });
 }

@@ -138,6 +138,7 @@ LibraryBrowseRequest libraryArtistAlbumsRequest(String artist) => (
   sort: 'year-desc',
   limit: albumRelatedShelfLimit + 4,
   completeness: null,
+  source: null,
 );
 
 /// [albums] without the album named [albumName] by [artist], without
@@ -221,6 +222,7 @@ final libraryGenreAlbumsLoaderProvider =
                 in (await LibraryDatabase.instance.getQueueAlbumPageResult(
                   QueueLibraryDbQuery(
                     includeSingleTrackAlbums: true,
+                    combineAlbumSources: true,
                     genreTags: tags,
                     includeLocal: includeLocal,
                     limit: _genreAlbumsRead,

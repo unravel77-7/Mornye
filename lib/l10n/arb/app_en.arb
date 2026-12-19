@@ -1,4 +1,15 @@
 {
+  "folderPlaylistMissing": "{count} unavailable",
+  "@folderPlaylistMissing": {"placeholders": {"count": {"type": "int"}}},
+  "folderPlaylistAmbiguous": "{count} with multiple matches",
+  "@folderPlaylistAmbiguous": {"placeholders": {"count": {"type": "int"}}},
+  "folderPlaylistReadFailed": "Could not read this playlist from its Library folder.",
+  "precisePlayerVolume": "Fine player volume",
+  "precisePlayerVolumeHint": "Adjust app volume in 1% steps. Your phone buttons still control system volume. Direct USB uses the DAC's volume control.",
+  "precisePlayerVolumeReset": "Turning this off restores app volume to 100%. Your system volume stays at its current level.",
+  "usbVolumeResolution": "{step} dB per step",
+  "@usbVolumeResolution": {"placeholders": {"step": {"type": "String"}}},
+  "audioInfoUnityGain": "No gain adjustment (0 dB)",
   "libraryLyricsSearchDescription": "Search lyrics saved in your songs. The first search may take a while; you can switch filters to stop it.",
   "libraryLyricsIndexing": "Preparing lyrics search: {count} songs checked",
   "@libraryLyricsIndexing": {"placeholders": {"count": {"type": "int"}}},
@@ -507,6 +518,36 @@
   "@playbackTempoSpeedOnly": {
     "description": "Note in the Speed and pitch sheet while Keep pitch and the pitch slider are disabled because the current output cannot shift pitch"
   },
+  "playbackTempoRememberSong": "Remember for this song",
+  "@playbackTempoRememberSong": {
+    "description": "Switch in the Speed and pitch sheet: on keeps the speed and pitch for the playing song and applies them whenever it plays"
+  },
+  "playbackTempoRememberSongDescription": "Off uses the same speed and pitch for every song",
+  "@playbackTempoRememberSongDescription": {
+    "description": "Explanation under the Remember for this song switch"
+  },
+  "playbackTempoRememberShow": "Remember for this show",
+  "@playbackTempoRememberShow": {
+    "description": "Switch in the Speed sheet while a podcast episode plays: on keeps the speed for every episode of the show"
+  },
+  "playbackTempoRememberBook": "Remember for this book",
+  "@playbackTempoRememberBook": {
+    "description": "Switch in the Speed sheet while an audiobook plays: on keeps the speed for the whole book"
+  },
+  "playbackTempoRememberSpokenDescription": "Off plays it at the app's speed ({speed})",
+  "@playbackTempoRememberSpokenDescription": {
+    "description": "Explanation under the Remember for this show or book switch",
+    "placeholders": {
+      "speed": {
+        "type": "String",
+        "example": "1x"
+      }
+    }
+  },
+  "playbackTempoRemembered": "Remembered for this song",
+  "@playbackTempoRemembered": {
+    "description": "Spoken and tooltip label of the speed and pitch label in the player while the playing song keeps its own speed and pitch"
+  },
   "sectionPlaybackQueue": "Queue",
   "@sectionPlaybackQueue": {
     "description": "Playback settings section for how the play queue behaves"
@@ -549,12 +590,12 @@
   "exclusiveOutputWindows": "WASAPI exclusive mode",
   "exclusiveOutputMacos": "Exclusive access (hog mode)",
   "exclusiveOutputLinux": "Direct ALSA output",
-  "exclusiveOutputDescriptionWindows": "Bypass the Windows mixer so the output follows each track's sample rate and bit depth. Other apps cannot play sound while Mornye holds the device. AutoMix and previews are off in this mode. For bit-perfect output, keep the volume at 100% with the equalizer and normalization off.",
+  "exclusiveOutputDescriptionWindows": "Bypass the Windows mixer so the output follows each track's sample rate and bit depth. Other apps cannot play sound while Mornye holds the device. The Windows volume still works: where the mixer would set it, Mornye does. AutoMix and previews are off in this mode. For bit-perfect output, keep Mornye's and Windows' volume at 100% with the equalizer and normalization off.",
   "exclusiveOutputDescriptionMacos": "Hold the output device for Mornye alone and switch it to each track's sample rate and bit depth, so Core Audio does not resample. Other apps cannot play sound while Mornye holds the device. AutoMix and previews are off in this mode. For bit-perfect output, keep the volume at 100% with the equalizer and normalization off.",
   "exclusiveOutputDescriptionLinux": "Play straight to an ALSA hardware device, bypassing PipeWire or PulseAudio, so the output follows each track's sample rate and bit depth. The device must be free: the sound server releases an idle card after a few seconds, or set its profile to Off. AutoMix and previews are off in this mode.",
   "exclusiveOutputPending": "Takes the device when a track plays.",
   "exclusiveOutputActive": "Playing in exclusive mode.",
-  "exclusiveOutputUnavailableWindows": "The device refused exclusive access, so this track plays through the Windows mixer. Close other apps using the device, or allow exclusive control in the device's Windows sound properties.",
+  "exclusiveOutputUnavailableWindows": "This device refused exclusive access or played nothing in it, so songs play through the Windows mixer on it. Mornye tries again when another output device takes over. Bluetooth headphones may refuse it; for other devices, close apps using the device, allow exclusive control in its Windows sound properties, or turn off its spatial audio.",
   "exclusiveOutputUnavailableMacos": "Another app holds the output device, so this track plays through the system mixer.",
   "exclusiveOutputUnavailableLinux": "The ALSA device is busy, usually held by the sound server, so this track plays through it. Set the card's profile to Off in the sound settings, or choose another device.",
   "exclusiveOutputDevice": "Output device",
@@ -568,7 +609,7 @@
   "@windowsDolbyEngineDescription": {
     "description": "Subtitle of the Dolby Atmos through Windows switch"
   },
-  "windowsDolbyEngineExclusive": "Exclusive output is on, so Dolby songs play through the app's own engine without Atmos.",
+  "windowsDolbyEngineExclusive": "Exclusive output is on: other songs play in exclusive mode, and Mornye lets go of the device while a Dolby song plays through Windows with Atmos.",
   "windowsDolbyEac3Supported": "E-AC-3: supported on this PC.",
   "@windowsDolbyEac3Supported": {
     "description": "Status under the Dolby Atmos through Windows switch: Windows has a Dolby Digital Plus (E-AC-3) decoder"
@@ -595,6 +636,34 @@
   },
   "@windowsDolbyEngineExclusive": {
     "description": "Added to the Dolby Atmos through Windows subtitle while exclusive output is on"
+  },
+  "windowsDolbyLoudness": "Dolby loudness",
+  "@windowsDolbyLoudness": {
+    "description": "Title of the Windows choice of how loud the Dolby decoders play Dolby songs"
+  },
+  "windowsDolbyLoudnessMatch": "Like my music",
+  "@windowsDolbyLoudnessMatch": {
+    "description": "Dolby loudness option: Dolby songs play about as loud as most music (near -14 LUFS)"
+  },
+  "windowsDolbyLoudnessHomeTheater": "Home theater",
+  "@windowsDolbyLoudnessHomeTheater": {
+    "description": "Dolby loudness option: Dolby songs play at Dolby's quieter home theater reference level"
+  },
+  "windowsDolbyLoudnessMatchDescription": "Dolby songs play about as loud as most music. The decoders turn them up, and AC-4 most of all, since it plays far quieter otherwise.",
+  "@windowsDolbyLoudnessMatchDescription": {
+    "description": "Description of the Dolby loudness choice while Like my music is selected"
+  },
+  "windowsDolbyLoudnessHomeTheaterDescription": "Dolby songs play at Dolby's home theater level: much quieter than most music, with the full dynamic range. Turn the volume up to match.",
+  "@windowsDolbyLoudnessHomeTheaterDescription": {
+    "description": "Description of the Dolby loudness choice while Home theater is selected"
+  },
+  "windowsDolbyLoudnessNormalized": "With volume normalization on, Mornye measures each Dolby song once as Windows plays it and turns it down to the normalization target, like songs with ReplayGain tags.",
+  "@windowsDolbyLoudnessNormalized": {
+    "description": "Added to the Dolby loudness description while volume normalization is on and Like my music is selected"
+  },
+  "windowsDolbyLoudnessNormalizedHomeTheater": "Volume normalization cannot turn Dolby songs up, so at this level they stay below its target.",
+  "@windowsDolbyLoudnessNormalizedHomeTheater": {
+    "description": "Added to the Dolby loudness description while volume normalization is on and Home theater is selected"
   },
   "usbDirect": "Direct USB driver",
   "usbDirectDescription": "Use exclusive USB audio with Android USB permission. FLAC, WAV, ALAC, DSF/DFF and WavPack DSD stay bit-perfect; AAC, MP3, Opus and Vorbis are decoded by the phone and sent directly. Native DSD requires a recognized compatible DAC. Applies from the next track.",
@@ -665,6 +734,8 @@
   "appearanceAccentPurple": "Purple",
   "appearanceAccentPink": "Pink",
   "appearanceGlassClarity": "Glass clarity",
+  "appearanceFullLiquidGlass": "Full Liquid Glass",
+  "appearanceFullLiquidGlassSubtitle": "Refract the backdrop behind the navigation bar and mini player on supported renderers.",
   "appearanceGlassOutlines": "Glass outlines",
   "appearanceGlassOutlinesSubtitle": "Show decorative edges around Mornye glass. Turning this off keeps blur and refraction.",
   "appearanceGlassClaritySubtitle": "Adjust transparency in Mornye menus and navigation. Text contrast is preserved.",
@@ -922,6 +993,22 @@
   "@settingsPodcastRemovePlayedSubtitle": {
     "description": "Explanation under the Remove downloads after listening switch"
   },
+  "settingsPodcastFolder": "Episode folder",
+  "@settingsPodcastFolder": {
+    "description": "Settings row that picks the folder downloaded podcast episodes are saved to"
+  },
+  "settingsPodcastFolderApp": "Inside the app, where only Mornye plays them",
+  "@settingsPodcastFolderApp": {
+    "description": "Episode folder row when no folder is chosen and downloads stay in the app's private storage"
+  },
+  "settingsPodcastFolderUseApp": "Keep new episodes in the app",
+  "@settingsPodcastFolderUseApp": {
+    "description": "Settings row that stops saving new episode downloads to the chosen folder; files already saved stay there"
+  },
+  "settingsPodcastFolderInLibrary": "This folder is part of your library, so its episodes would show up as songs. Pick a folder outside it.",
+  "@settingsPodcastFolderInLibrary": {
+    "description": "Message when the chosen episode folder is inside a music library folder"
+  },
   "settingsPodcastDownloads": "Episode downloads",
   "@settingsPodcastDownloads": {
     "description": "Settings row showing the space downloaded podcast episodes take; it opens the Podcasts page"
@@ -956,6 +1043,14 @@
   "@backupSelectListeningDescription": {
     "description": "Explanation under the Podcasts, audiobooks and live radio backup switch"
   },
+  "backupSelectLearning": "Listening history and recommendations",
+  "@backupSelectLearning": {
+    "description": "Backup switch, and a line in the restore confirmation, for listening statistics and what personalized autoplay, mixes and recommendations learned"
+  },
+  "backupSelectLearningDescription": "Listening statistics and what autoplay, mixes and recommendations learned from your listening",
+  "@backupSelectLearningDescription": {
+    "description": "Explanation under the Listening history and recommendations backup switch"
+  },
   "backupContentsShows": "{count, plural, =1{1 followed show} other{{count} followed shows}}",
   "@backupContentsShows": {
     "description": "Restore confirmation line: how many followed podcast shows the backup holds",
@@ -980,6 +1075,96 @@
     "placeholders": {
       "count": {
         "type": "int"
+      }
+    }
+  },
+  "backupHistoryModeTitle": "Restore download history",
+  "@backupHistoryModeTitle": {
+    "description": "Title of the sheet, shown after confirming a restore, that asks whether to merge or replace the current download history"
+  },
+  "backupHistoryMerge": "Merge with current history",
+  "@backupHistoryMerge": {
+    "description": "Restore: the default choice, which adds the backup's download history to the current one"
+  },
+  "backupHistoryReplace": "Replace current history",
+  "@backupHistoryReplace": {
+    "description": "Restore: choice that clears the current download history and puts the backup's in its place"
+  },
+  "backupHistoryMergeDescription": "Your downloads stay. Entries that are also in the backup take the backup's details.",
+  "@backupHistoryMergeDescription": {
+    "description": "Restore: explanation under Merge with current history"
+  },
+  "backupHistoryReplaceDescription": "Your download history is cleared and the backup's takes its place.",
+  "@backupHistoryReplaceDescription": {
+    "description": "Restore: explanation under Replace current history"
+  },
+  "backupAutoSectionTitle": "Automatic backup",
+  "@backupAutoSectionTitle": {
+    "description": "Backup page: section title for automatic backups saved to a folder"
+  },
+  "backupAuto": "Back up automatically",
+  "@backupAuto": {
+    "description": "Backup page: switch that saves a backup to a chosen folder when one is due"
+  },
+  "backupAutoDescription": "Saves a backup to a folder you choose. Backups in a folder outside the app are kept when the app is removed or reinstalled.",
+  "@backupAutoDescription": {
+    "description": "Explanation under the automatic backup switch"
+  },
+  "backupAutoFolder": "Backup folder",
+  "@backupAutoFolder": {
+    "description": "Backup page: row that chooses the folder automatic backups are saved in; also the folder picker's title"
+  },
+  "backupAutoFolderNotChosen": "Not chosen",
+  "@backupAutoFolderNotChosen": {
+    "description": "Backup page: shown under Backup folder while no folder is chosen"
+  },
+  "backupAutoFrequency": "How often",
+  "@backupAutoFrequency": {
+    "description": "Backup page: title of the Daily and Weekly choice for automatic backups"
+  },
+  "backupAutoFrequencyDescription": "The newest 3 automatic backups are kept and older ones deleted. Other files in the folder are never touched.",
+  "@backupAutoFrequencyDescription": {
+    "description": "Backup page: explanation under the Daily and Weekly choice"
+  },
+  "backupAutoDaily": "Daily",
+  "@backupAutoDaily": {
+    "description": "Backup page: automatic backup once a day"
+  },
+  "backupAutoWeekly": "Weekly",
+  "@backupAutoWeekly": {
+    "description": "Backup page: automatic backup once a week"
+  },
+  "backupAutoStatus": "Last automatic backup",
+  "@backupAutoStatus": {
+    "description": "Backup page: row showing when the last automatic backup was saved, or why it failed"
+  },
+  "backupAutoNever": "None yet. A backup is saved when the app is opened and one is due.",
+  "@backupAutoNever": {
+    "description": "Backup page: shown under Last automatic backup before the first one"
+  },
+  "backupAutoRunning": "Saving a backup now",
+  "@backupAutoRunning": {
+    "description": "Backup page: shown under Last automatic backup while one is being saved"
+  },
+  "backupAutoFailed": "Last try failed: {reason}",
+  "@backupAutoFailed": {
+    "description": "Backup page: shown under Last automatic backup when the last try failed",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "backupAutoFolderUnavailable": "Last try failed: the backup folder could not be reached. Choose it again.",
+  "@backupAutoFolderUnavailable": {
+    "description": "Backup page: shown under Last automatic backup when the folder was moved, deleted or its access lost"
+  },
+  "backupAutoPreviousSuccess": "Previous backup: {time}",
+  "@backupAutoPreviousSuccess": {
+    "description": "Backup page: second line under a failed try, with the date and time of the last saved automatic backup",
+    "placeholders": {
+      "time": {
+        "type": "String"
       }
     }
   },
@@ -1945,6 +2130,10 @@
   "@dialogDone": {
     "description": "Dialog button - action completed"
   },
+  "dialogClose": "Close",
+  "@dialogClose": {
+    "description": "Dialog button - closes a dialog whose action failed or has nothing to confirm"
+  },
   "dialogImport": "Import",
   "@dialogImport": {
     "description": "Dialog button - import data"
@@ -2122,6 +2311,26 @@
       }
     }
   },
+  "duplicatesKeep": "Keep",
+  "@duplicatesKeep": {
+    "description": "Label above the file paths the duplicate review will keep"
+  },
+  "duplicatesVerificationNote": "Deletion is permanent. Mornye skips a copy if it can’t confirm the match and play the audio in a remaining file.",
+  "@duplicatesVerificationNote": {
+    "description": "Safety notice above the list of files to keep and delete"
+  },
+  "duplicatesVerificationFailed": "Some files were left in place because Mornye couldn’t verify the match or read the remaining audio. Check folder access and try Find Moved Downloads.",
+  "@duplicatesVerificationFailed": {
+    "description": "Shown when the duplicate check cannot establish a safe remaining copy"
+  },
+  "duplicatesChecking": "Checking audio for track {current} of {total}…",
+  "@duplicatesChecking": {
+    "description": "Progress while verifying duplicate tracks",
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
   "duplicatesEmpty": "No duplicate tracks found.",
   "@duplicatesEmpty": {
     "description": "Shown when the duplicate review sheet finds nothing"
@@ -2134,7 +2343,7 @@
   "@duplicatesKeepBestAll": {
     "description": "Button that keeps the highest-quality copy in every duplicate group and deletes the rest"
   },
-  "duplicatesKeepBestAllMessage": "Keep the best copy of {groupCount} {groupCount, plural, =1{track} other{tracks}} and delete {count} lower-quality {count, plural, =1{copy} other{copies}}?\n\nThe deleted files will be removed from storage.",
+  "duplicatesKeepBestAllMessage": "Keep one copy of {groupCount} {groupCount, plural, =1{track} other{tracks}} and delete up to {count} other {count, plural, =1{copy} other{copies}}?",
   "@duplicatesKeepBestAllMessage": {
     "description": "Confirmation message for keeping the best copy across every duplicate group",
     "placeholders": {
@@ -2146,7 +2355,7 @@
       }
     }
   },
-  "duplicatesKeepBestMessage": "Delete {count} lower-quality copies of \"{trackName}\"?",
+  "duplicatesKeepBestMessage": "Delete up to {count} other {count, plural, =1{copy} other{copies}} of \"{trackName}\"?",
   "@duplicatesKeepBestMessage": {
     "description": "Confirmation message for the keep-best action",
     "placeholders": {
@@ -2872,6 +3081,22 @@
   "@lyricsLockScreenSubtitleIos": {
     "description": "Subtitle of the Lyrics on lock screen switch on iOS, where it also shows in Control Center. Keep 'Mornye' as is: it is the app name"
   },
+  "lyricsLockScreenPreference": "Preferred lyrics",
+  "@lyricsLockScreenPreference": {
+    "description": "Choice of which version of each lyric line to show on the lock screen"
+  },
+  "lyricsLockScreenPreferenceDescription": "Use lyrics saved in the song or its lyrics files. Show the original line when the preferred version is missing.",
+  "@lyricsLockScreenPreferenceDescription": {
+    "description": "Explains the source and per-line fallback for the lock screen lyrics choice"
+  },
+  "lyricsOriginal": "Original",
+  "@lyricsOriginal": {
+    "description": "Choice to show the original lyrics in the language they are sung in"
+  },
+  "lyricsRomanization": "Romanization",
+  "@lyricsRomanization": {
+    "description": "Choice to show the pronunciation of a lyric line in Latin letters"
+  },
   "lyricsLockScreenKeepTitle": "Keep the song title",
   "@lyricsLockScreenKeepTitle": {
     "description": "Switch under Lyrics on lock screen: the line being sung replaces the artist's name instead of the song title"
@@ -3018,6 +3243,18 @@
     "description": "Track count display",
     "placeholders": {
       "count": {
+        "type": "int"
+      }
+    }
+  },
+  "albumFooterLength": "{count, plural, =1{1 song} other{{count} songs}}, {minutes, plural, =1{1 minute} other{{minutes} minutes}}",
+  "@albumFooterLength": {
+    "description": "Song count and total length under an album's song list on a phone",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "minutes": {
         "type": "int"
       }
     }
@@ -3766,6 +4003,22 @@
   "@appearanceForceBlurSubtitle": {
     "description": "Subtitle for the force-blur toggle"
   },
+  "appearanceHideStatusBar": "Hide status bar",
+  "@appearanceHideStatusBar": {
+    "description": "Toggle on phones and tablets that hides the system status bar (clock, battery, signal) in every screen of the app"
+  },
+  "appearanceHideStatusBarSubtitle": "Swipe down from the top of the screen to see it for a moment",
+  "@appearanceHideStatusBarSubtitle": {
+    "description": "Subtitle for the hide status bar toggle; 'it' is the status bar"
+  },
+  "appearanceDesktopSongsTable": "Songs as a full table",
+  "@appearanceDesktopSongsTable": {
+    "description": "Toggle on a computer in the Mornye style: the Library Songs page is a striped table across the window with columns such as Time, Genre and Quality"
+  },
+  "appearanceDesktopSongsTableSubtitle": "Striped rows across the window with more columns. Turn off for the earlier list",
+  "@appearanceDesktopSongsTableSubtitle": {
+    "description": "Subtitle for the full Songs table toggle; turning it off brings back the earlier, narrower song list"
+  },
   "appearanceContinueListeningSubtitle": "Show the last song on Home",
   "@appearanceContinueListeningSubtitle": {
     "description": "Subtitle of the switch that shows or hides Home's Continue listening card"
@@ -4250,6 +4503,26 @@
   "@libraryShowDuplicateIndicatorSubtitle": {
     "description": "Subtitle for duplicate indicator toggle"
   },
+  "libraryArtistPictures": "Find artist pictures",
+  "@libraryArtistPictures": {
+    "description": "Switch in Settings > Library: artists in the Library get a picture looked up by name through the installed extensions"
+  },
+  "libraryArtistPicturesDescription": "Look up a picture for each artist in your Library by name, through your extensions, as you browse. Only an artist with exactly the same name counts, so another artist with that name can show up. A picture you choose yourself always shows.",
+  "@libraryArtistPicturesDescription": {
+    "description": "Description of the Find artist pictures switch"
+  },
+  "libraryArtistChoosePicture": "Choose Picture",
+  "@libraryArtistChoosePicture": {
+    "description": "Menu item of a Library artist: pick an image file from the device as the artist's picture"
+  },
+  "libraryArtistRemovePicture": "Remove Picture",
+  "@libraryArtistRemovePicture": {
+    "description": "Menu item of a Library artist with a chosen picture: go back to the artist's own picture"
+  },
+  "libraryArtistPictureFailed": "Could not use this picture.",
+  "@libraryArtistPictureFailed": {
+    "description": "Message when the image chosen as an artist's picture cannot be read"
+  },
   "libraryAutoScan": "Auto Scan",
   "@libraryAutoScan": {
     "description": "Setting for automatic library scanning"
@@ -4592,6 +4865,36 @@
   "libraryFilterSource": "Source",
   "@libraryFilterSource": {
     "description": "Filter section - source type"
+  },
+  "librarySourceAll": "All sources",
+  "@librarySourceAll": {
+    "description": "Library source choice that shows downloads and every Library folder"
+  },
+  "librarySourceUnavailable": "{name} (not available)",
+  "@librarySourceUnavailable": {
+    "description": "A Library folder in the source choices that cannot be reached right now, such as a disconnected network folder",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "librarySourceNotAvailable": "Not available right now",
+  "@librarySourceNotAvailable": {
+    "description": "Line under a Library folder in the source choices that cannot be reached right now and so cannot be chosen"
+  },
+  "librarySourceShowing": "Showing: {source}",
+  "@librarySourceShowing": {
+    "description": "Note above a Library list or search that is narrowed to one source, such as 'Showing: On this phone'",
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "librarySourceShowAll": "Show all",
+  "@librarySourceShowAll": {
+    "description": "Button beside the source note that goes back to every source"
   },
   "libraryFilterQuality": "Quality",
   "@libraryFilterQuality": {
@@ -5507,7 +5810,7 @@
       }
     }
   },
-  "trackConvertConfirmMessageLossless": "Convert from {sourceFormat} to {targetFormat}? (Lossless — no quality loss)\n\nThe original file will be deleted after conversion.",
+  "trackConvertConfirmMessageLossless": "Convert from {sourceFormat} to {targetFormat}? (Lossless, no quality loss)\n\nThe original file will be deleted after conversion.",
   "@trackConvertConfirmMessageLossless": {
     "description": "Confirmation dialog message for lossless-to-lossless conversion",
     "placeholders": {
@@ -5531,7 +5834,7 @@
       }
     }
   },
-  "trackConvertLosslessHint": "Lossless conversion — no quality loss",
+  "trackConvertLosslessHint": "Lossless conversion, no quality loss",
   "@trackConvertLosslessHint": {
     "description": "Hint shown when converting between lossless formats"
   },
@@ -5960,7 +6263,7 @@
       }
     }
   },
-  "selectionBatchConvertConfirmMessageLossless": "Convert {count} {count, plural, =1{track} other{tracks}} to {format}? (Lossless — no quality loss)\n\nOriginal files will be deleted after conversion.",
+  "selectionBatchConvertConfirmMessageLossless": "Convert {count} {count, plural, =1{track} other{tracks}} to {format}? (Lossless, no quality loss)\n\nOriginal files will be deleted after conversion.",
   "@selectionBatchConvertConfirmMessageLossless": {
     "description": "Confirmation dialog message for lossless batch conversion",
     "placeholders": {
@@ -6190,7 +6493,7 @@
   "@backupImportSectionTitle": {
     "description": "Section title for the import/restore card"
   },
-  "backupImportSectionDescription": "Pick a backup file to restore your data. This replaces the current settings, history and library on this device.",
+  "backupImportSectionDescription": "Pick a backup file to restore your data. This replaces the current settings and library on this device. Download history can be merged or replaced.",
   "@backupImportSectionDescription": {
     "description": "Description for the restore action"
   },
@@ -7852,6 +8155,10 @@
   "@podcastSearchHint": {
     "description": "Podcasts page: placeholder of the search field"
   },
+  "podcastToolbarSearchHint": "Search shows",
+  "@podcastToolbarSearchHint": {
+    "description": "Podcasts page on a computer: placeholder of the short search field in the toolbar, which also takes a feed link"
+  },
   "podcastSearchClear": "Clear search",
   "@podcastSearchClear": {
     "description": "Podcasts page: tooltip of the button that empties the search field"
@@ -8272,6 +8579,58 @@
       }
     }
   },
+  "podcastSelectEpisode": "Select",
+  "@podcastSelectEpisode": {
+    "description": "Episode menu on a show page: start selecting episodes with this one"
+  },
+  "podcastSelectEpisodes": "Select episodes",
+  "@podcastSelectEpisodes": {
+    "description": "Show page menu: start selecting episodes"
+  },
+  "podcastSelectionTapToSelect": "Tap episodes to select",
+  "@podcastSelectionTapToSelect": {
+    "description": "Selection toolbar of a show page while not every episode is selected"
+  },
+  "podcastSelectionAllSelected": "All episodes selected",
+  "@podcastSelectionAllSelected": {
+    "description": "Selection toolbar of a show page with every episode selected"
+  },
+  "podcastSelectionDownloadCount": "Download ({count})",
+  "@podcastSelectionDownloadCount": {
+    "description": "Selection toolbar of a show page: download the selected episodes not downloaded yet",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "podcastSelectionRemoveDownloadCount": "Remove download ({count})",
+  "@podcastSelectionRemoveDownloadCount": {
+    "description": "Selection toolbar of a show page: delete the files of the selected downloaded episodes",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "podcastSelectionDownloadStarted": "{count, plural, =1{Downloading 1 episode} other{Downloading {count} episodes}}",
+  "@podcastSelectionDownloadStarted": {
+    "description": "Message after queueing the selected episodes to download",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "podcastSelectionRemoveDownloadMessage": "{count, plural, =1{Remove the downloaded file of 1 episode?} other{Remove the downloaded files of {count} episodes?}}",
+  "@podcastSelectionRemoveDownloadMessage": {
+    "description": "Dialog confirming to delete the files of the selected downloaded episodes",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "podcastDownloadFailed": "Download failed",
   "@podcastDownloadFailed": {
     "description": "Episode row: the download stopped with an error"
@@ -8363,6 +8722,8 @@
     "description": "Why a feed could not be read: it is larger than the app reads"
   },
   "podcastFeedErrorNotAFeed": "This link doesn't lead to a podcast feed.",
+  "podcastNoPublicFeed": "Mornye couldn't find a public RSS feed for this show. You can open the show's website to listen.",
+  "podcastEpisodeNotFound": "Mornye couldn't match this episode to a single entry in the public RSS feed. You can listen on the episode page.",
   "@podcastFeedErrorNotAFeed": {
     "description": "Why a feed could not be read: the page is not a feed"
   },
@@ -9603,16 +9964,6 @@
   "@playerSpeedForBook": {
     "description": "Title of the speed slider while an audiobook plays: the speed is kept for the book"
   },
-  "playerUseAppSpeed": "Use the app's speed ({speed})",
-  "@playerUseAppSpeed": {
-    "description": "Button that drops the speed kept for a show or book and returns to the app's speed",
-    "placeholders": {
-      "speed": {
-        "type": "String",
-        "example": "1x"
-      }
-    }
-  },
   "playerSleepEndOfEpisode": "End of episode",
   "@playerSleepEndOfEpisode": {
     "description": "Sleep timer choice that pauses when the playing episode ends"
@@ -9662,6 +10013,14 @@
         "example": "12:34"
       }
     }
+  },
+  "playerShareFile": "Share File",
+  "@playerShareFile": {
+    "description": "Player menu entry that shares the audio file of the playing song"
+  },
+  "playerDeleteSong": "Delete Song",
+  "@playerDeleteSong": {
+    "description": "Player menu entry that deletes the audio file of the playing song after a confirmation"
   },
   "playerMarkPlayed": "Mark as played",
   "@playerMarkPlayed": {
@@ -9715,6 +10074,27 @@
   "@nowPlayingTabPlayer": {
     "description": "Tab label for the player view"
   },
+  "nowPlayingTranscript": "Transcript",
+  "transcriptImport": "Import Subtitles",
+  "transcriptEmpty": "Open an SRT, VTT or LRC file, or create a transcript on this device.",
+  "transcriptFailed": "Couldn’t read the transcript. Check the file or try again.",
+  "transcriptOptions": "Transcript Options",
+  "transcriptDownloading": "Downloading Whisper Base, {percent}%",
+  "transcriptTranscribing": "Transcribing, {percent}%",
+  "transcriptTranslating": "Translating, {percent}%",
+  "transcriptGenerate": "Transcribe on Device",
+  "transcriptGenerateInfo": "Transcribe the current episode or book part locally with Whisper. This can take time and use battery. The result replaces the selected transcript without changing your files.",
+  "transcriptDownload": "Download Whisper Base (60 MB)",
+  "transcriptDownloadInfo": "Download the optional speech model from Hugging Face. Audio stays on this device. You can remove the model at any time.",
+  "transcriptRemove": "Remove Whisper Base",
+  "transcriptRemoveInfo": "Free up 60 MB and keep all saved transcripts.",
+  "transcriptModelError": "Couldn’t download or verify the model. Check your connection and available space.",
+  "transcriptSpeechError": "Couldn’t transcribe this audio. For a streaming episode, try downloading it first.",
+  "transcriptAppearance": "Text Size and Timing",
+  "transcriptTiming": "Subtitle timing",
+  "transcriptTranslateInfo": "Send the transcript text to {provider} for translation. Provider charges may apply.",
+  "transcriptReset": "Use Original Subtitles",
+  "transcriptResetInfo": "Remove the imported or generated copy for this item and look for local or publisher subtitles again.",
   "nowPlayingTabLyrics": "Lyrics",
   "@nowPlayingTabLyrics": {
     "description": "Tab label for the lyrics view"
@@ -10280,6 +10660,43 @@
       }
     }
   },
+  "linkDeviceKindPhone": "Phone",
+  "@linkDeviceKindPhone": {
+    "description": "Mornye Link Devices sheet: kind of a playback device the paired device lists, shown under its name"
+  },
+  "linkDeviceKindComputer": "Computer",
+  "@linkDeviceKindComputer": {
+    "description": "Mornye Link Devices sheet: kind of a playback device the paired device lists (a Mornye app window), shown under its name"
+  },
+  "linkDeviceKindBrowser": "Web browser",
+  "@linkDeviceKindBrowser": {
+    "description": "Mornye Link Devices sheet: kind of a playback device the paired device lists (a browser tab), shown under its name"
+  },
+  "linkDeviceKindSpeaker": "Speaker",
+  "@linkDeviceKindSpeaker": {
+    "description": "Mornye Link Devices sheet: kind of a playback device the paired device lists (its own speaker), shown under its name"
+  },
+  "linkDeviceKindCast": "Cast device",
+  "@linkDeviceKindCast": {
+    "description": "Mornye Link Devices sheet: kind of a playback device the paired device lists (a Cast receiver such as a TV or speaker), shown under its name"
+  },
+  "linkDeviceUnnamed": "Unnamed device",
+  "@linkDeviceUnnamed": {
+    "description": "Mornye Link Devices sheet: title of a playback device that has no name and no known kind"
+  },
+  "linkDeviceCannotPlay": "Can't play right now",
+  "@linkDeviceCannotPlay": {
+    "description": "Mornye Link Devices sheet: under a dimmed playback device the paired device says cannot play at the moment"
+  },
+  "linkDeviceMoveFailed": "Couldn't move playback to {name}.",
+  "@linkDeviceMoveFailed": {
+    "description": "Mornye Link: message when moving playback to another device fails. {name} is the device's name",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "linkPlayTogether": "Play together",
   "@linkPlayTogether": {
     "description": "Mornye Link Devices sheet: plays the same queue on this phone and the paired desktop at the same time"
@@ -10803,6 +11220,10 @@
   "@trackConvertResamplerQualityVeryHigh": {
     "description": "Resampler quality level"
   },
+  "trackConvertResamplerQualityUltra": "Ultra",
+  "@trackConvertResamplerQualityUltra": {
+    "description": "SoXR resampler quality level between Very high and Best (32-bit precision)"
+  },
   "trackConvertResamplerQualityBest": "Best",
   "@trackConvertResamplerQualityBest": {
     "description": "Highest resampler quality level"
@@ -10820,20 +11241,26 @@
       }
     }
   },
-  "trackConvertResamplerSoxrDetail": "{bits}-bit precision",
+  "trackConvertResamplerSoxrDetail": "{bits}-bit precision ({decibels} dB)",
   "@trackConvertResamplerSoxrDetail": {
-    "description": "What the chosen SoXR quality level uses: its calculation precision",
+    "description": "What the chosen SoXR quality level uses: its calculation precision and the stopband rejection that precision reaches",
     "placeholders": {
       "bits": {
+        "type": "int"
+      },
+      "decibels": {
         "type": "int"
       }
     }
   },
-  "trackConvertResamplerSoxrPresetDetail": "{bits}-bit precision, SoX {preset}",
+  "trackConvertResamplerSoxrPresetDetail": "{bits}-bit precision ({decibels} dB), SoX {preset}",
   "@trackConvertResamplerSoxrPresetDetail": {
-    "description": "What the chosen SoXR quality level uses, with the SoX name of that preset (HQ or VHQ)",
+    "description": "What the chosen SoXR quality level uses, with its stopband rejection and the SoX name of that preset (HQ or VHQ)",
     "placeholders": {
       "bits": {
+        "type": "int"
+      },
+      "decibels": {
         "type": "int"
       },
       "preset": {
@@ -12956,7 +13383,11 @@
   "weeklyReleasesEmpty": "No dated releases found in this period. Add favorite artists or try a longer period.",
   "weeklyReleasesUnavailable": "Some artists could not be checked. Their saved results are kept. Providers may not supply artist catalogs or exact release dates.",
   "weeklyReleasesLoadError": "Could not check new releases. Pull to refresh.",
-  "motionArtworkDescription": "Loop video covers supplied by metadata providers. Turn off to use still artwork and reduce battery use.",
+  "motionArtworkDescription": "Play animated covers in the player. Turn off to show still artwork.",
+  "trackArtworkFolder": "Track artwork folder",
+  "trackArtworkFolderHint": "Match the song filename to a JPG, PNG, GIF or WebP. Use Artist/Album subfolders for songs with the same name.",
+  "trackArtworkRefresh": "Refresh track artwork",
+  "trackArtworkDisconnect": "Stop using this artwork folder",
   "motionArtworkFullScreen": "Full screen animated artwork",
   "motionArtworkFullScreenDescription": "Animated artwork fills the screen and the controls hide after 5 seconds. Tap the artwork to bring them back.",
   "motionArtworkHideStatusBar": "Hide status bar",
@@ -13010,6 +13441,18 @@
   "autoMixMatchingMoreHint": "Also songs with a less clear beat",
   "autoMixMatchingMost": "Most often",
   "autoMixMatchingMostHint": "As many songs as possible. A mix can sometimes sound off.",
+  "autoMixAlbumsStraight": "Play albums straight through",
+  "@autoMixAlbumsStraight": {
+    "description": "AutoMix setting switch: the next song of the same album, in track order, follows without a mix"
+  },
+  "autoMixAlbumsStraightDescription": "The next song of the same album follows without a mix, as on the album.",
+  "@autoMixAlbumsStraightDescription": {
+    "description": "Subtitle of the Play albums straight through switch"
+  },
+  "gaplessPlaybackAutoMixAlbums": "While AutoMix is on, used between the songs of an album that plays straight through.",
+  "@gaplessPlaybackAutoMixAlbums": {
+    "description": "Added to the Gapless playback subtitle while AutoMix is on and albums play straight through, the only time gapless then applies"
+  },
   "autoMixMixing": "Mixing",
   "autoMixCrossfading": "Crossfade",
   "playbackAutomation": "Automatic playback",
@@ -13058,6 +13501,22 @@
   "playbackHeadphonesChoices": "Off, after a disconnect, or every time headphones or a car connect.",
   "@playbackHeadphonesChoices": {
     "description": "Settings search summary of the Play when headphones or a car connect choices"
+  },
+  "playbackShuffleWhenEmpty": "Shuffle Library when nothing is queued",
+  "@playbackShuffleWhenEmpty": {
+    "description": "Switch in Settings > Playback > Automatic playback: a play request with no queue to resume plays the whole Library shuffled"
+  },
+  "playbackShuffleWhenEmptyDescription": "When a car, headphones or the system asks to play and there is no queue to resume, play your Library shuffled. When off, nothing plays. Voice requests still play. Built-in player only.",
+  "@playbackShuffleWhenEmptyDescription": {
+    "description": "Description of the Shuffle Library when nothing is queued switch; 'the system' means the phone's media controls"
+  },
+  "playbackStopWhenCleared": "Stop when cleared from recent apps",
+  "@playbackStopWhenCleared": {
+    "description": "Android switch in Settings > Playback > Automatic playback: swiping the app away in the recent apps screen stops playback"
+  },
+  "playbackStopWhenClearedDescription": "Clearing Mornye from recent apps stops playback and removes the player notification, whether a song is playing or paused. When off, music keeps playing. Built-in player only.",
+  "@playbackStopWhenClearedDescription": {
+    "description": "Description of the Stop when cleared from recent apps switch; 'recent apps' is Android's app switcher"
   },
   "appearanceCustomFont": "Custom font",
   "appearanceCustomFontSubtitle": "Import a TTF or OTF file (up to 10 MB). Overrides the theme and system font.",
@@ -13598,6 +14057,34 @@
   "@lyricsOffsetOptions": {
     "description": "Tooltip for the player lyrics menu button when it offers lyrics timing (and editing) but no language options"
   },
+  "lyricsOffsetOutput": "On {output}",
+  "@lyricsOffsetOutput": {
+    "description": "Player lyrics timing sheet: line under All songs naming the audio output playing now (a car, a Bluetooth speaker, the phone speaker), which keeps its own timing",
+    "placeholders": {
+      "output": {
+        "type": "String",
+        "example": "Car Audio"
+      }
+    }
+  },
+  "lyricsOffsetOutputSubtitle": "Show synced lyrics later or earlier on {output}. Each audio output, such as a car or a Bluetooth speaker, keeps its own timing",
+  "@lyricsOffsetOutputSubtitle": {
+    "description": "Lyrics settings on a phone: description of the Lyrics timing slider, naming the audio output playing now",
+    "placeholders": {
+      "output": {
+        "type": "String",
+        "example": "Car Audio"
+      }
+    }
+  },
+  "lyricsOffsetOutputs": "Lyrics timing per output",
+  "@lyricsOffsetOutputs": {
+    "description": "Lyrics settings: heading of the list of audio outputs that keep their own lyrics timing"
+  },
+  "lyricsOffsetOtherOutputs": "Other outputs",
+  "@lyricsOffsetOtherOutputs": {
+    "description": "Lyrics settings, timing per output list: the row for every output without its own timing"
+  },
   "appCrashTitle": "The app previously crashed",
   "appAnrTitle": "The app previously stopped responding",
   "@appAnrTitle": {
@@ -13631,6 +14118,8 @@
   },
   "desktopVolumeUp": "Increase volume",
   "desktopVolumeDown": "Decrease volume",
+  "desktopTableAutoFitAllColumns": "Auto-fit All Columns",
+  "desktopTableResetColumnWidths": "Reset Column Widths",
   "desktopTableSortedAscending": "{column}, sorted ascending",
   "@desktopTableSortedAscending": {
     "description": "Screen reader label of a song table column header that sorts the table A to Z",
@@ -14089,7 +14578,23 @@
   "@settingsKeyboardShortcuts": {
     "description": "Desktop Settings page that lists the app's keyboard shortcuts"
   },
-  "settingsKeyboardShortcutsSubtitle": "Keys for playback, navigation and panels",
+  "settingsKeyboardShortcutsSubtitle": "Keyboard shortcuts, global hotkeys and Stream Deck",
+  "desktopRepeat": "Cycle repeat mode",
+  "desktopLocalKeys": "In Mornye",
+  "desktopGlobalKeys": "Global hotkeys",
+  "desktopGlobalHint": "Control playback even when Mornye is minimized. Choose an unused key combination or a function key.",
+  "desktopRecordKey": "Press a new shortcut. Press Esc to cancel.",
+  "desktopUnassigned": "Unassigned",
+  "desktopKeyReserved": "Use a different shortcut. For global hotkeys, include Ctrl, Alt or Command, or use a function key.",
+  "desktopKeyConflict": "Mornye already uses this shortcut. Clear it first or choose another.",
+  "desktopKeyUnavailable": "The system could not register this shortcut. Check system settings or try another combination.",
+  "desktopPlayerApi": "Local player API",
+  "desktopPlayerApiHint": "Let tools on this computer read the current song and control playback using a token.",
+  "desktopPlayerApiError": "Could not start the API. Check the system keychain and port 47821, then try again.",
+  "desktopCopyToken": "Copy access token",
+  "desktopTokenError": "Could not copy the access token.",
+  "desktopRotateToken": "Replace access token",
+  "desktopRotateHint": "Connected tools will need the new token. Continue?",
   "@settingsKeyboardShortcutsSubtitle": {
     "description": "Subtitle of the Keyboard Shortcuts entry in desktop Settings"
   },
@@ -14140,6 +14645,14 @@
   "linkShareSongsSubtitle": "Songs on this phone appear in the other device's Library and play there while this phone is connected",
   "@linkShareSongsSubtitle": {
     "description": "Switch subtitle for showing this phone's songs on the paired computer or phone"
+  },
+  "linkCompressUploadsTitle": "Send smaller copies of lossless songs",
+  "@linkCompressUploadsTitle": {
+    "description": "Switch title: lossless songs this phone sends to a paired computer are converted to AAC first"
+  },
+  "linkCompressUploadsSubtitle": "FLAC, ALAC, WAV and AIFF songs go to the computer as AAC 256 kbps copies: smaller files and less data, for a little sound quality. A song can take longer to start while this phone converts it",
+  "@linkCompressUploadsSubtitle": {
+    "description": "Switch subtitle for sending lossless songs to the computer as compressed AAC copies"
   },
   "linkShowComputerSongsTitle": "Show songs from paired devices",
   "@linkShowComputerSongsTitle": {
@@ -14721,6 +15234,10 @@
   "@playlistEditOrderDescription": {
     "description": "Explanation at the top of the playlist reorder page"
   },
+  "playlistEditOrderDescriptionPointer": "Drag a track by its handle to move it.",
+  "@playlistEditOrderDescriptionPointer": {
+    "description": "Explanation at the top of the playlist reorder page on a computer, where there is a pointer and no touch"
+  },
   "playlistEditOrderSaved": "Playlist order saved",
   "collectionOrderSaved": "Song order saved",
   "collectionOrderChanged": "This collection changed while editing. Please reorder it again.",
@@ -14740,7 +15257,11 @@
   "@playlistCreateFromFolder": {
     "description": "Create playlist option that uses the tracks of one Library folder"
   },
-  "playlistCreateFromFolderSubtitle": "Every track in one folder of your Library",
+  "downloadMetadataTags": "Tags to include in new downloads",
+  "@downloadMetadataTags": {
+    "description": "Heading for optional metadata written to downloaded files"
+  },
+  "playlistCreateFromFolderSubtitle": "Keep tracks in sync with a folder when your Library is scanned",
   "@playlistCreateFromFolderSubtitle": {
     "description": "Subtitle of the create playlist from folder option"
   },
@@ -14751,6 +15272,339 @@
   "playlistImportFileSubtitle": "M3U, M3U8 or CSV, matched to files on this device",
   "@playlistImportFileSubtitle": {
     "description": "Subtitle of the import playlist file option"
+  },
+  "smartPlaylistCreate": "Smart playlist",
+  "@smartPlaylistCreate": {
+    "description": "Create playlist option that fills the playlist from rules"
+  },
+  "smartPlaylistCreateSubtitle": "Songs that match your rules, kept up to date",
+  "@smartPlaylistCreateSubtitle": {
+    "description": "Subtitle of the smart playlist option"
+  },
+  "smartPlaylistNewTitle": "New smart playlist",
+  "@smartPlaylistNewTitle": {
+    "description": "Title of the smart playlist editor for a new playlist"
+  },
+  "smartPlaylistEditTitle": "Edit smart playlist",
+  "@smartPlaylistEditTitle": {
+    "description": "Title of the smart playlist editor for a saved playlist"
+  },
+  "smartPlaylistRules": "Rules",
+  "@smartPlaylistRules": {
+    "description": "Section header above the rules of a smart playlist"
+  },
+  "smartPlaylistMatchLabel": "Songs must match",
+  "@smartPlaylistMatchLabel": {
+    "description": "Accessibility label of the choice between all rules and any rule"
+  },
+  "smartPlaylistMatchAll": "All rules",
+  "@smartPlaylistMatchAll": {
+    "description": "Smart playlist choice: a song must match every rule"
+  },
+  "smartPlaylistMatchAny": "Any rule",
+  "@smartPlaylistMatchAny": {
+    "description": "Smart playlist choice: a song must match at least one rule"
+  },
+  "smartPlaylistAddRule": "Add rule",
+  "@smartPlaylistAddRule": {
+    "description": "Row that adds a rule to a smart playlist"
+  },
+  "smartPlaylistRemoveRule": "Remove rule",
+  "@smartPlaylistRemoveRule": {
+    "description": "Tooltip of the button that removes one rule from a smart playlist"
+  },
+  "smartPlaylistRuleTitle": "Rule",
+  "@smartPlaylistRuleTitle": {
+    "description": "Title of the sheet that sets one smart playlist rule"
+  },
+  "smartPlaylistRuleField": "Field",
+  "@smartPlaylistRuleField": {
+    "description": "Label of the song property a smart playlist rule tests"
+  },
+  "smartPlaylistRuleCondition": "Condition",
+  "@smartPlaylistRuleCondition": {
+    "description": "Label of the comparison a smart playlist rule makes"
+  },
+  "smartPlaylistRuleValue": "Value",
+  "@smartPlaylistRuleValue": {
+    "description": "Label of the value a smart playlist rule compares with"
+  },
+  "smartPlaylistRuleFrom": "From",
+  "@smartPlaylistRuleFrom": {
+    "description": "Label of the first value of a range in a smart playlist rule"
+  },
+  "smartPlaylistRuleTo": "To",
+  "@smartPlaylistRuleTo": {
+    "description": "Label of the last value of a range in a smart playlist rule"
+  },
+  "smartPlaylistRuleDays": "Days",
+  "@smartPlaylistRuleDays": {
+    "description": "Label of the number of days in a smart playlist rule"
+  },
+  "smartPlaylistDaysCount": "{days, plural, =1{1 day} other{{days} days}}",
+  "@smartPlaylistDaysCount": {
+    "description": "Quick choice of a number of days in a smart playlist rule",
+    "placeholders": {
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "smartPlaylistFieldYear": "Year",
+  "@smartPlaylistFieldYear": {
+    "description": "Smart playlist field: a song's release year"
+  },
+  "smartPlaylistFieldDateAdded": "Date added",
+  "@smartPlaylistFieldDateAdded": {
+    "description": "Smart playlist field: when a song came into the Library"
+  },
+  "smartPlaylistFieldLastPlayed": "Last played",
+  "@smartPlaylistFieldLastPlayed": {
+    "description": "Smart playlist field: when a song was last played"
+  },
+  "smartPlaylistOpIs": "is",
+  "@smartPlaylistOpIs": {
+    "description": "Smart playlist condition, lowercase: the field equals the value"
+  },
+  "smartPlaylistOpIsNot": "is not",
+  "@smartPlaylistOpIsNot": {
+    "description": "Smart playlist condition, lowercase: the field differs from the value"
+  },
+  "smartPlaylistOpContains": "contains",
+  "@smartPlaylistOpContains": {
+    "description": "Smart playlist condition, lowercase: the field holds the text"
+  },
+  "smartPlaylistOpNotContains": "does not contain",
+  "@smartPlaylistOpNotContains": {
+    "description": "Smart playlist condition, lowercase: the field does not hold the text"
+  },
+  "smartPlaylistOpBefore": "before",
+  "@smartPlaylistOpBefore": {
+    "description": "Smart playlist condition, lowercase: the year is earlier than the value"
+  },
+  "smartPlaylistOpAfter": "after",
+  "@smartPlaylistOpAfter": {
+    "description": "Smart playlist condition, lowercase: the year is later than the value"
+  },
+  "smartPlaylistOpBetween": "between",
+  "@smartPlaylistOpBetween": {
+    "description": "Smart playlist condition, lowercase: the year lies in a range"
+  },
+  "smartPlaylistOpInLast": "in the last",
+  "@smartPlaylistOpInLast": {
+    "description": "Smart playlist condition, lowercase: the date falls within a number of days before today"
+  },
+  "smartPlaylistOpNotInLast": "not in the last",
+  "@smartPlaylistOpNotInLast": {
+    "description": "Smart playlist condition, lowercase: the date is older than a number of days"
+  },
+  "smartPlaylistOpYes": "yes",
+  "@smartPlaylistOpYes": {
+    "description": "Smart playlist condition, lowercase: the song has the property, such as being loved"
+  },
+  "smartPlaylistOpNo": "no",
+  "@smartPlaylistOpNo": {
+    "description": "Smart playlist condition, lowercase: the song lacks the property"
+  },
+  "smartPlaylistOpNever": "never",
+  "@smartPlaylistOpNever": {
+    "description": "Smart playlist condition, lowercase: the song has no such date, as a song never played"
+  },
+  "smartPlaylistRuleIs": "{field} is {value}",
+  "@smartPlaylistRuleIs": {
+    "description": "A smart playlist rule as one line, for example: Genre is Rock",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistRuleIsNot": "{field} is not {value}",
+  "@smartPlaylistRuleIsNot": {
+    "description": "A smart playlist rule as one line, for example: Genre is not Rock",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistRuleContains": "{field} contains {value}",
+  "@smartPlaylistRuleContains": {
+    "description": "A smart playlist rule as one line, for example: Genre contains rock",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistRuleNotContains": "{field} does not contain {value}",
+  "@smartPlaylistRuleNotContains": {
+    "description": "A smart playlist rule as one line, for example: Genre does not contain live",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistRuleBefore": "{field} before {value}",
+  "@smartPlaylistRuleBefore": {
+    "description": "A smart playlist rule as one line, for example: Year before 2000",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistRuleAfter": "{field} after {value}",
+  "@smartPlaylistRuleAfter": {
+    "description": "A smart playlist rule as one line, for example: Year after 2000",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistRuleBetween": "{field} from {from} to {to}",
+  "@smartPlaylistRuleBetween": {
+    "description": "A smart playlist rule as one line, for example: Year from 1990 to 1999",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistRuleInLast": "{field} in the last {days, plural, =1{day} other{{days} days}}",
+  "@smartPlaylistRuleInLast": {
+    "description": "A smart playlist rule as one line, for example: Date added in the last 30 days",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "smartPlaylistRuleNotInLast": "{field} not in the last {days, plural, =1{day} other{{days} days}}",
+  "@smartPlaylistRuleNotInLast": {
+    "description": "A smart playlist rule as one line, for example: Last played not in the last 90 days",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "smartPlaylistRuleYes": "{field}: yes",
+  "@smartPlaylistRuleYes": {
+    "description": "A smart playlist rule as one line, for example: Loved: yes",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistRuleNo": "{field}: no",
+  "@smartPlaylistRuleNo": {
+    "description": "A smart playlist rule as one line, for example: Loved: no",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistRuleNever": "{field}: never",
+  "@smartPlaylistRuleNever": {
+    "description": "A smart playlist rule as one line, for example: Last played: never",
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "smartPlaylistIssueValueMissing": "Needs a value",
+  "@smartPlaylistIssueValueMissing": {
+    "description": "Under a smart playlist rule whose value is empty"
+  },
+  "smartPlaylistIssueValueInvalid": "This value can't be used",
+  "@smartPlaylistIssueValueInvalid": {
+    "description": "Under a smart playlist rule whose value the Library cannot read"
+  },
+  "smartPlaylistIssueRangeReversed": "The first value must come before the second",
+  "@smartPlaylistIssueRangeReversed": {
+    "description": "Under a smart playlist rule whose range ends before it starts"
+  },
+  "smartPlaylistIssueOther": "This rule can't be used",
+  "@smartPlaylistIssueOther": {
+    "description": "Under a smart playlist rule the Library turns down for another reason"
+  },
+  "smartPlaylistMatches": "{count, plural, =0{No songs match yet} =1{1 song matches} other{{count} songs match}}",
+  "@smartPlaylistMatches": {
+    "description": "How many Library songs the rules of a smart playlist match",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "smartPlaylistCounting": "Counting songs…",
+  "@smartPlaylistCounting": {
+    "description": "Shown while the songs matching a smart playlist's rules are counted"
+  },
+  "smartPlaylistPreviewIssues": "Fix the marked rules to see what matches",
+  "@smartPlaylistPreviewIssues": {
+    "description": "Shown in place of the song count while a smart playlist rule cannot run"
+  },
+  "smartPlaylistPreviewFailed": "Couldn't count the matching songs",
+  "@smartPlaylistPreviewFailed": {
+    "description": "Shown when counting the songs of a smart playlist failed"
+  },
+  "smartPlaylistNoRules": "Add a rule to choose the songs",
+  "@smartPlaylistNoRules": {
+    "description": "Shown in place of the song count while a smart playlist has no rules"
+  },
+  "smartPlaylistFieldsFailed": "Couldn't load the rules",
+  "@smartPlaylistFieldsFailed": {
+    "description": "Shown when the fields a smart playlist can test could not be read"
+  },
+  "smartPlaylistSaveFailed": "Couldn't save the smart playlist",
+  "@smartPlaylistSaveFailed": {
+    "description": "Snackbar when saving a smart playlist failed"
+  },
+  "smartPlaylistSaved": "Saved {name}",
+  "@smartPlaylistSaved": {
+    "description": "Snackbar after a smart playlist was saved",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   },
   "playlistFolderPickerTitle": "Choose a folder",
   "@playlistFolderPickerTitle": {
@@ -15274,6 +16128,10 @@
   "@reorganizeLibraryMoving": {
     "description": "Title of the progress dialog while files are moved"
   },
+  "batchRunInBackground": "Run in Background",
+  "@batchRunInBackground": {
+    "description": "Button of a batch progress dialog: hides the dialog while the work goes on; Library lists the work until it ends"
+  },
   "reorganizeLibraryDone": "Moved {moved} of {total} {total, plural, =1{file} other{files}}",
   "@reorganizeLibraryDone": {
     "description": "Snackbar after reorganizing files",
@@ -15369,7 +16227,13 @@
   "lyricsEditReadOnly": "Lyrics can't be saved to this song's file",
   "linkMetadataUpdateTitle": "Update metadata",
   "@linkMetadataUpdateTitle": {"description": "Mornye Link settings row and page title: brings tag changes made on a connected device to the songs this phone saved from it"},
-  "linkMetadataUpdateSubtitle": "Bring tag changes on {name} to the songs saved from it",
+  "linkKeepComputerDownloads": "Save downloads from {name}",
+  "@linkKeepComputerDownloads": {"description": "Opt in to automatic copies from one paired computer", "placeholders": {"name": {"type": "String"}}},
+  "linkKeepComputerDownloadsSubtitle": "Copy all missing downloads to this phone now and each time you connect. This can use a lot of storage. Turning it off keeps saved songs.",
+  "@linkKeepComputerDownloadsSubtitle": {"description": "What happens when automatic download transfers are enabled or disabled"},
+  "linkCompareLyrics": "Compare embedded lyrics too",
+  "@linkCompareLyrics": {"description": "Include lyrics when reviewing tag changes for saved songs"},
+  "linkMetadataUpdateSubtitle": "Bring tag and lyric changes from {name} to the songs saved from it",
   "@linkMetadataUpdateSubtitle": {"description": "Subtitle of the Update metadata row on the Mornye Link page; name is the connected device", "placeholders": {"name": {"type": "String"}}},
   "linkMetadataUpdateDescription": "Songs saved on this phone whose details are different on {name}. Choose what to bring over. Nothing changes until you update.",
   "@linkMetadataUpdateDescription": {"description": "Text under the title of the Update metadata page", "placeholders": {"name": {"type": "String"}}},
@@ -15609,5 +16473,169 @@
         "type": "int"
       }
     }
+  },
+  "linkPublicUrlTitle": "Public address",
+  "@linkPublicUrlTitle": {
+    "description": "Mornye Link settings: title of the dialog and field for a paired device's optional public HTTPS address, used to reach it outside the home network"
+  },
+  "linkPublicUrlNotSet": "Not set",
+  "@linkPublicUrlNotSet": {
+    "description": "Mornye Link settings: under Public address, when a paired device has no public address"
+  },
+  "linkPublicUrlSuggested": "Suggested by the other device: {url}",
+  "@linkPublicUrlSuggested": {
+    "description": "Mornye Link settings: under the public address field when an address is already saved, the different address the paired device suggests. {url} is that address",
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "linkPublicUrlError": "Enter an address that starts with https://, without anything after the name.",
+  "@linkPublicUrlError": {
+    "description": "Mornye Link settings: error under the public address field when the text is not an https:// address without a path"
+  },
+  "linkStateConnectedInternet": "Connected over the internet",
+  "@linkStateConnectedInternet": {
+    "description": "Status of the paired device when the phone reaches it through its public address instead of the home network"
+  },
+  "linkPublicIdentityTitle": "Public address leads elsewhere",
+  "@linkPublicIdentityTitle": {
+    "description": "Mornye Link settings: title of the notice shown when the saved public address answers as a different device"
+  },
+  "linkPublicIdentityMessage": "{name}'s public address now answers as a different device, so Mornye uses your home network. Change or remove the address.",
+  "@linkPublicIdentityMessage": {
+    "description": "Mornye Link settings: notice shown when the saved public address answers as a different device; Mornye keeps using the home network until the address is changed. {name} is the paired device's name",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "linkPublicUrlChange": "Change address",
+  "@linkPublicUrlChange": {
+    "description": "Mornye Link settings: button on the public address notice that opens the public address dialog"
+  },
+  "linkPairUsePin": "Use PIN instead",
+  "@linkPairUsePin": {
+    "description": "Mornye Link pairing: button in the waiting dialog that stops the approval request and asks for the PIN the other device shows instead"
+  },
+  "linkPairRequestPending": "Approve the request on {name}. It shows the code {code}; approve only if it matches.",
+  "@linkPairRequestPending": {
+    "description": "Mornye Link pairing: shown while waiting for the other device to approve the pairing request. {name} is that device's name, {code} the short code it shows next to the request",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "linkPairRequestDenied": "The other device declined the request.",
+  "@linkPairRequestDenied": {
+    "description": "Mornye Link pairing: shown when the other device declines the pairing request"
+  },
+  "linkPairRequestExpired": "The request timed out. Try again.",
+  "@linkPairRequestExpired": {
+    "description": "Mornye Link pairing: shown when the pairing request timed out before the other device answered"
+  },
+  "linkPairRequestCancelled": "The request was cancelled.",
+  "@linkPairRequestCancelled": {
+    "description": "Mornye Link pairing: the pairing request was stopped on this phone before the other device answered"
+  },
+  "coverViewerOpen": "View Cover",
+  "@coverViewerOpen": {
+    "description": "Menu item and accessibility label that opens a cover picture full screen, where it can be zoomed, saved and shared"
+  },
+  "coverViewerSave": "Save Image",
+  "@coverViewerSave": {
+    "description": "Cover viewer: button that saves the cover picture to the download folder"
+  },
+  "coverViewerShareFailed": "Could not share this cover",
+  "@coverViewerShareFailed": {
+    "description": "Cover viewer: message when the cover picture could not be handed to the share sheet"
+  },
+  "linkDesktopTrustNetworkTitle": "Trust this network",
+  "@linkDesktopTrustNetworkTitle": {
+    "description": "Mornye Link desktop settings: switch that lets new phones on the network the computer was on when it was turned on pair without a PIN and without asking"
+  },
+  "linkDesktopTrustNetworkSubtitle": "New phones on this network pair without a PIN or a question. Only the network this computer is on when you turn this on is trusted; on any other network you are asked. Turn it off and on again to trust another network.",
+  "@linkDesktopTrustNetworkSubtitle": {
+    "description": "Mornye Link desktop settings: explains the Trust this network switch, which remembers the network the computer is on at the moment it is turned on"
+  },
+  "linkDesktopPairRequestTitle": "Allow {name}?",
+  "@linkDesktopPairRequestTitle": {
+    "description": "Mornye Link desktop: title of the dialog shown when a phone asks to pair without a PIN. {name} is the phone's name",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "linkDesktopPairRequestMessage": "{name} at {address} wants to pair with this computer. Allow it only if it is your phone and it shows the code {code}.",
+  "@linkDesktopPairRequestMessage": {
+    "description": "Mornye Link desktop: body of the dialog shown when a phone asks to pair without a PIN. {name} is the phone's name, {address} its IP address on the network, {code} the short code of this computer that the phone shows",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "address": {
+        "type": "String"
+      },
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "linkDesktopPairRequestReplaces": "{name} is already paired with this ID. Allowing replaces its pairing; if this request comes from another device, {name} has to pair again.",
+  "@linkDesktopPairRequestReplaces": {
+    "description": "Mornye Link desktop: extra line in the Allow dialog when the asking device uses the ID of a phone that is already paired. {name} is the paired phone's name",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "linkDesktopPairRequestAllow": "Allow",
+  "@linkDesktopPairRequestAllow": {
+    "description": "Mornye Link desktop: button that lets a phone pair without a PIN"
+  },
+  "linkDesktopPairRequestDeny": "Deny",
+  "@linkDesktopPairRequestDeny": {
+    "description": "Mornye Link desktop: button that refuses a phone's request to pair"
+  },
+  "linkDesktopPairRequestGone": "The request is no longer waiting.",
+  "@linkDesktopPairRequestGone": {
+    "description": "Mornye Link desktop: snackbar when the owner answered a pairing request that had already expired"
+  },
+  "networkStreamQuality": "Streaming quality",
+  "@networkStreamQuality": {
+    "description": "Section title in a Subsonic connection form: the bit rate songs stream at"
+  },
+  "networkStreamOnWifi": "On Wi-Fi",
+  "@networkStreamOnWifi": {
+    "description": "Label of the streaming quality used on Wi-Fi or Ethernet"
+  },
+  "networkStreamOnMobile": "On mobile data",
+  "@networkStreamOnMobile": {
+    "description": "Label of the streaming quality used on mobile data"
+  },
+  "networkStreamOriginal": "Original",
+  "@networkStreamOriginal": {
+    "description": "Streaming quality choice: songs play as stored, never converted"
+  },
+  "networkStreamKbps": "{kbps} kbps",
+  "@networkStreamKbps": {
+    "description": "Streaming quality choice: the most a song streams at, in kilobits per second",
+    "placeholders": {
+      "kbps": {
+        "type": "int"
+      }
+    }
+  },
+  "networkStreamQualityDescription": "Below Original, the server converts lossless songs, and lossy songs above the limit, while they play. Songs already within the limit play as they are.",
+  "@networkStreamQualityDescription": {
+    "description": "Explains the streaming quality choices of a Subsonic connection"
   }
 }

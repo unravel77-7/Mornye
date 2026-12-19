@@ -7,9 +7,11 @@ import 'package:mornye/screens/main_shell.dart';
 import 'package:mornye/screens/setup_screen.dart';
 import 'package:mornye/screens/tutorial_screen.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/providers/runtime_profile_provider.dart';
 import 'package:mornye/providers/equalizer_provider.dart';
 import 'package:mornye/services/app_navigation_service.dart';
 import 'package:mornye/services/app_orientation.dart';
+import 'package:mornye/services/app_status_bar.dart';
 import 'package:mornye/services/link/client/link_client_controller.dart';
 import 'package:mornye/services/link/desktop/link_desktop_host.dart';
 import 'package:mornye/services/link/features/link_phone_features.dart';
@@ -22,6 +24,7 @@ import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/app_scroll_physics.dart';
 import 'package:mornye/theme/dynamic_color_wrapper.dart';
 import 'package:mornye/theme/mornye_theme.dart';
+import 'package:mornye/theme/page_transitions.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/l10n/supported_locales.dart';
 import 'package:mornye/utils/adaptive_layout.dart';
@@ -32,6 +35,7 @@ import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/widgets/desktop/desktop_shortcuts.dart';
 import 'package:mornye/widgets/desktop/library_drop_target.dart';
 import 'package:mornye/widgets/link/link_actions.dart';
+import 'package:mornye/widgets/link/link_pair_request_dialog.dart';
 import 'package:mornye/widgets/mornye_glass_preparation.dart';
 import 'package:mornye/widgets/playback_feedback.dart';
 import 'package:mornye/widgets/tv_navigation.dart';
@@ -268,7 +272,13 @@ class _AppMediaQuery extends ConsumerWidget {
             : mediaQuery.navigationMode,
       ),
       child: MornyeGlassPreparation(
-        child: AdaptiveUiScaler(userScale: interfaceScale, child: child),
+        child: AdaptiveUiScaler(
+          userScale: interfaceScale,
+          child: PageScalePolicy(
+            lowEnd: ref.watch(lowEndDeviceProvider),
+            child: child,
+          ),
+        ),
       ),
     );
   }
@@ -283,6 +293,12 @@ class MornyeApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     // Keeps the equalizer loaded for the app's lifetime without rebuilding.
     ref.listen(equalizerProvider, (_, _) {});
+    // The status bar follows its setting from the first frame on.
+    AppStatusBar.setAlwaysHidden(ref.read(settingsProvider).hideStatusBar);
+    ref.listen(
+      settingsProvider.select((s) => s.hideStatusBar),
+      (_, hidden) => AppStatusBar.setAlwaysHidden(hidden),
+    );
     // On phones, keeps the link to a paired computer, its sync and the
     // remote control features running.
     if (ref.read(linkClientSupportedProvider)) {
@@ -297,6 +313,10 @@ class MornyeApp extends ConsumerWidget {
       ref.listen(linkSourcePresenceProvider, (_, _) {});
       // Shares this phone with other phones when the owner turned it on.
       if (!isDesktopPlatform) ref.listen(linkDesktopHostProvider, (_, _) {});
+    }
+    // On computers, asks the owner about phones that pair without a PIN.
+    if (isDesktopPlatform) {
+      ref.listen(linkPairRequestNoticesProvider, (_, _) {});
     }
     final router = ref.watch(_routerProvider);
     final localeString = ref.watch(settingsProvider.select((s) => s.locale));

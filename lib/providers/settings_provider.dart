@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:mornye/models/settings.dart';
@@ -69,6 +70,12 @@ AppSettings _normalizeLoadedSettings(AppSettings loaded) {
     loaded.defaultSearchTab,
   );
   return loaded.copyWith(
+    downloadDirectory:
+        Platform.isWindows &&
+            loaded.storageMode == 'app' &&
+            p.windows.isAbsolute(loaded.downloadDirectory)
+        ? p.windows.normalize(loaded.downloadDirectory)
+        : loaded.downloadDirectory,
     useExtensionProviders: true,
     downloadFallbackExtensionIds: sanitizedDownloadFallbackExtensionIds,
     clearDownloadFallbackExtensionIds:
@@ -137,6 +144,12 @@ AppSettings resetInstallationBoundSettings(AppSettings settings) {
     downloadDirectoryBookmark: '',
     storageMode: 'app',
     downloadTreeUri: '',
+    podcastFolder: '',
+    podcastFolderLabel: '',
+    autoBackupEnabled: false,
+    autoBackupFolder: '',
+    autoBackupFolderLabel: '',
+    autoBackupFolderBookmark: '',
     isFirstLaunch: true,
     useAllFilesAccess: false,
     localLibraryEnabled: false,
@@ -492,6 +505,14 @@ class SettingsNotifier extends Notifier<AppSettings> {
       downloadDirectoryBookmark: current.downloadDirectoryBookmark,
       storageMode: current.storageMode,
       downloadTreeUri: current.downloadTreeUri,
+      podcastFolder: current.podcastFolder,
+      podcastFolderLabel: current.podcastFolderLabel,
+      // Automatic backups stay as set up on this device, folder grant included.
+      autoBackupEnabled: current.autoBackupEnabled,
+      autoBackupFrequency: current.autoBackupFrequency,
+      autoBackupFolder: current.autoBackupFolder,
+      autoBackupFolderLabel: current.autoBackupFolderLabel,
+      autoBackupFolderBookmark: current.autoBackupFolderBookmark,
       embeddedCoverMaxDimension: _normalizeEmbeddedCoverMaxDimension(
         restored.embeddedCoverMaxDimension,
       ),
@@ -715,6 +736,12 @@ class SettingsNotifier extends Notifier<AppSettings> {
     _commit(state.copyWith(headphoneResume: mode));
   }
 
+  void setShuffleLibraryWhenEmpty(bool enabled) =>
+      _commit(state.copyWith(shuffleLibraryWhenEmpty: enabled));
+
+  void setStopWhenClearedFromRecents(bool enabled) =>
+      _commit(state.copyWith(stopWhenClearedFromRecents: enabled));
+
   void setGaplessPlayback(bool enabled) =>
       _commit(state.copyWith(gaplessPlayback: enabled));
 
@@ -747,6 +774,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setAutoMixMatching(AutoMixMatching matching) =>
       _commit(state.copyWith(autoMixMatching: matching));
+
+  void setAutoMixAlbumsStraight(bool enabled) =>
+      _commit(state.copyWith(autoMixAlbumsStraight: enabled));
 
   void setPlaybackSpeed(double speed) =>
       _commit(state.copyWith(playbackSpeed: playbackSpeedFromJson(speed)));
@@ -782,6 +812,37 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setPodcastRemovePlayedDownloads(bool enabled) =>
       _commit(state.copyWith(podcastRemovePlayedDownloads: enabled));
+
+  /// Saves new episode downloads to [folder]; empty returns them to the
+  /// app's own folder.
+  void setPodcastFolder(String folder, {String label = ''}) => _commit(
+    state.copyWith(
+      podcastFolder: folder,
+      podcastFolderLabel: folder.isEmpty ? '' : label,
+    ),
+  );
+
+  void setAutoBackupEnabled(bool enabled) =>
+      _commit(state.copyWith(autoBackupEnabled: enabled));
+
+  void setAutoBackupFrequency(String frequency) => _commit(
+    state.copyWith(
+      autoBackupFrequency: frequency == 'weekly' ? 'weekly' : 'daily',
+    ),
+  );
+
+  /// Saves automatic backups to [folder]; [bookmark] is its iOS grant.
+  void setAutoBackupFolder(
+    String folder, {
+    String label = '',
+    String bookmark = '',
+  }) => _commit(
+    state.copyWith(
+      autoBackupFolder: folder,
+      autoBackupFolderLabel: folder.isEmpty ? '' : label,
+      autoBackupFolderBookmark: folder.isEmpty ? '' : bookmark,
+    ),
+  );
 
   void resetPlaybackTempo() => _commit(
     state.copyWith(playbackSpeed: 1, playbackKeepPitch: true, playbackPitch: 0),
@@ -880,6 +941,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setWindowsDolbyEngine(bool enabled) =>
       _commit(state.copyWith(windowsDolbyEngine: enabled));
 
+  void setWindowsDolbyLoudness(String loudness) =>
+      _commit(state.copyWith(windowsDolbyLoudness: loudness));
+
   void setQueueNoDuplicates(bool enabled) =>
       _commit(state.copyWith(queueNoDuplicates: enabled));
 
@@ -894,6 +958,16 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setEmbedMetadata(bool enabled) =>
       _commit(state.copyWith(embedMetadata: enabled));
+
+  void setDownloadTag(String tag, bool enabled) {
+    final excluded = state.excludedDownloadTags.toSet();
+    if (enabled) {
+      excluded.remove(tag);
+    } else {
+      excluded.add(tag);
+    }
+    _commit(state.copyWith(excludedDownloadTags: excluded.toList()));
+  }
 
   void setEmbeddedCoverMaxDimension(int maxDimension) => _commit(
     state.copyWith(
@@ -929,6 +1003,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setLockScreenLyrics(bool enabled) =>
       _commit(state.copyWith(lockScreenLyrics: enabled));
+
+  void setLockScreenLyricsPreference(LockScreenLyricsPreference preference) =>
+      _commit(state.copyWith(lockScreenLyricsPreference: preference));
 
   void setLockScreenLyricsKeepTitle(bool keep) =>
       _commit(state.copyWith(lockScreenLyricsKeepTitle: keep));
@@ -1213,6 +1290,9 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setSwipeToQueue(bool enabled) =>
       _commit(state.copyWith(swipeToQueue: enabled));
 
+  void setLibraryArtistPictures(bool enabled) =>
+      _commit(state.copyWith(libraryArtistPictures: enabled));
+
   void setShowAlbumTrackFormat(bool show) =>
       _commit(state.copyWith(showAlbumTrackFormat: show));
 
@@ -1271,6 +1351,12 @@ class SettingsNotifier extends Notifier<AppSettings> {
 
   void setForceBackdropBlur(bool enabled) =>
       _commit(state.copyWith(forceBackdropBlur: enabled));
+
+  void setHideStatusBar(bool hidden) =>
+      _commit(state.copyWith(hideStatusBar: hidden));
+
+  void setDesktopSongsTable(bool enabled) =>
+      _commit(state.copyWith(desktopSongsTable: enabled));
 
   void setInterfaceScale(double scale) =>
       _commit(state.copyWith(interfaceScale: interfaceScaleFromJson(scale)));

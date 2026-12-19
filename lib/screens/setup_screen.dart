@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/material_expressive.dart';
+import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/app_alert_dialog.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_content_card.dart';
@@ -16,10 +18,15 @@ import 'package:mornye/widgets/app_loading_indicator.dart';
 import 'package:mornye/widgets/app_progress_indicator.dart';
 import 'package:mornye/widgets/expressive_button.dart';
 import 'package:mornye/widgets/app_snack_bar.dart';
+import 'package:mornye/widgets/desktop/compact_menu.dart';
+import 'package:mornye/widgets/desktop/desktop_push_button.dart';
+import 'package:mornye/widgets/desktop/desktop_step_panel.dart';
 import 'package:mornye/widgets/extension_storage_setting.dart';
+import 'package:mornye/widgets/mornye_context_menu.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
 import 'package:go_router/go_router.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:mornye/services/link/client/link_client_controller.dart';
@@ -38,6 +45,7 @@ import 'package:mornye/utils/file_access.dart';
 import 'package:mornye/widgets/scroll_edge_fade.dart';
 import 'package:mornye/utils/logger.dart';
 
+part 'setup_desktop.dart';
 part 'setup_steps.dart';
 
 final _log = AppLogger('SetupScreen');
@@ -625,7 +633,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
   Future<String> _getDefaultDirectory() async {
     if (isAndroidTv) {
       final appDir = await getApplicationDocumentsDirectory();
-      return '${appDir.path}/Mornye';
+      return p.join(appDir.path, desktopOutputFolderName);
     }
     if (_platform == TargetPlatform.android) {
       final downloadDir = Directory('/storage/emulated/0/Download/Mornye');
@@ -639,7 +647,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
       }
     }
     final appDir = await getApplicationDocumentsDirectory();
-    return '${appDir.path}/Mornye';
+    return p.join(appDir.path, desktopOutputFolderName);
   }
 
   Future<void> _completeSetup() async {
@@ -783,6 +791,10 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
     if (_initializing) {
       return const Scaffold(body: Center(child: AppLoadingIndicator()));
     }
+    // A Mornye computer shows setup as one small centered panel.
+    if (_isDesktop && context.isMornye) {
+      return _buildFrame(colorScheme, _buildDesktopPanel(colorScheme), null);
+    }
 
     final progress = (_currentStep + 1) / _totalSteps;
     final stepMotion = AppMotion.spatial(
@@ -913,7 +925,14 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
         ),
       );
     }
+    return _buildFrame(colorScheme, content, nextButton);
+  }
 
+  Widget _buildFrame(
+    ColorScheme colorScheme,
+    Widget content,
+    Widget? nextButton,
+  ) {
     // System back goes to the previous step, as the on-screen arrow does;
     // the first step still leaves normally.
     final scaffold = PopScope(

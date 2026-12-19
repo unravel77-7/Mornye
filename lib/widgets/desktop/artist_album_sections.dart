@@ -6,6 +6,7 @@ import 'package:mornye/screens/mornye_library_screen.dart'
     show LibraryBrowseArtwork;
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/widgets/app_icon.dart';
+import 'package:mornye/utils/artist_utils.dart';
 import 'package:mornye/utils/library_artist_name.dart';
 import 'package:mornye/widgets/desktop/track_table.dart'
     show TrackTableLayout, albumCompactSeparatorSide;
@@ -49,26 +50,37 @@ class ArtistAlbumGroup {
 }
 
 /// [songs] by album artist (the artist tag when a song has none), A to Z,
-/// each artist's albums ordered by the album [sort] mode. A song shows
-/// once, under the artist its album credits.
+/// each artist's albums ordered by the album [sort] mode. A song shows under
+/// each artist its album credits: "A & B" under A and under B.
 List<ArtistAlbumGroup> artistAlbumGroups(
   List<UnifiedLibraryItem> songs, {
   required String sort,
 }) {
   final byArtist = <String, List<UnifiedLibraryItem>>{};
   final names = <String, String>{};
+  // A Library has far fewer album artists than songs: split each once.
+  final creditsOf = <String, Map<String, String>>{};
   for (final song in songs) {
     final albumArtist =
         song.historyItem?.albumArtist ?? song.localItem?.albumArtist;
-    final key = libraryAlbumArtistKey(albumArtist, song.artistName);
-    if (key.isEmpty) continue;
-    byArtist.putIfAbsent(key, () => []).add(song);
-    names.putIfAbsent(
-      key,
-      () => libraryArtistName(
-        (albumArtist ?? '').trim().isEmpty ? song.artistName : albumArtist,
-      ),
-    );
+    final owner = (albumArtist ?? '').trim().isEmpty
+        ? song.artistName
+        : albumArtist!;
+    final artists = creditsOf[owner] ??= () {
+      final label = libraryArtistName(owner);
+      final credited = splitArtistNames(label);
+      return credited.length <= 1
+          ? {libraryAlbumArtistKey(albumArtist, song.artistName): label}
+          : {
+              for (final name in credited)
+                libraryArtistKey(name): libraryArtistName(name),
+            };
+    }();
+    for (final MapEntry(:key, value: name) in artists.entries) {
+      if (key.isEmpty) continue;
+      byArtist.putIfAbsent(key, () => []).add(song);
+      names.putIfAbsent(key, () => name);
+    }
   }
   final keys = byArtist.keys.toList()..sort();
   return [
@@ -114,10 +126,11 @@ List<ArtistAlbumSection> artistAlbumSections(
 
 /// The album a song belongs to, as the Library's album keys group them.
 String _albumKey(UnifiedLibraryItem song) {
-  if (song.localItem case final local?) return 'local:${local.albumKey}';
-  final owner = song.historyItem?.albumArtist ?? song.artistName;
-  return 'downloaded:${LibraryDatabase.normalizeLookupText(song.albumName)}'
-      '|${LibraryDatabase.normalizeLookupText(owner)}';
+  return LibraryDatabase.albumKeyFor(
+    song.albumName,
+    song.localItem?.albumArtist ?? song.historyItem?.albumArtist,
+    song.artistName,
+  );
 }
 
 ArtistAlbumSection _section(String key, List<UnifiedLibraryItem> songs) {
@@ -155,8 +168,12 @@ ArtistAlbumSection _section(String key, List<UnifiedLibraryItem> songs) {
   final year = yearMatch == null ? null : int.parse(yearMatch.group(0)!);
   return ArtistAlbumSection(
     album: LibraryBrowseEntry(
-      source: local != null ? 'local' : 'downloaded',
-      key: local?.albumKey ?? key.substring(key.indexOf(':') + 1),
+      source: items.any((song) => song.source != first.source)
+          ? 'mixed'
+          : local != null
+          ? 'local'
+          : 'downloaded',
+      key: key,
       name: first.albumName,
       artist: albumArtist.isNotEmpty ? albumArtist : first.artistName,
       cover: firstOf((song) => song.localCoverPath ?? song.coverUrl),

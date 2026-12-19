@@ -20,10 +20,17 @@ import 'package:mornye/services/alsa_output_devices.dart';
 import 'package:mornye/services/autoplay_ranker.dart';
 import 'package:mornye/services/music_playback_deck.dart';
 import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/services/playback_output_volume.dart';
 import 'package:mornye/services/music_player_service.dart'
     show resetAutoplayLearning;
 import 'package:mornye/services/song_analysis.dart';
 import 'package:mornye/services/spatial_audio.dart';
+import 'package:mornye/services/platform_bridge.dart';
+import 'package:mornye/services/track_artwork_folder.dart';
+import 'package:mornye/services/windows_media_playback_deck.dart'
+    show windowsDolbySupport;
+import 'package:mornye/utils/desktop_folders.dart';
+import 'package:mornye/widgets/app_snack_bar.dart';
 import 'package:mornye/services/suggestion_outcomes.dart';
 import 'package:mornye/screens/listening_statistics_screen.dart';
 import 'package:mornye/screens/equalizer_screen.dart';
@@ -195,15 +202,73 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
   @override
   void initState() {
     super.initState();
+    TrackArtworkFolder.instance.addListener(_artworkChanged);
+    unawaited(TrackArtworkFolder.instance.initialize());
     WidgetsBinding.instance.addObserver(this);
     _refreshOutputStatus();
     unawaited(_songAnalysis.refreshProgress());
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      unawaited(_readDolbyLoudnessSupport());
+    }
+  }
+
+  /// Windows: Mornye sets the Dolby loudness of at least one format, so the
+  /// choice does something on this PC.
+  bool _dolbyLoudnessSupported = false;
+
+  Future<void> _readDolbyLoudnessSupport() async {
+    final support = await windowsDolbySupport();
+    if (!mounted || support?.loudness != true) return;
+    setState(() => _dolbyLoudnessSupported = true);
   }
 
   @override
   void dispose() {
+    TrackArtworkFolder.instance.removeListener(_artworkChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _artworkChanged() => setState(() {});
+
+  Future<void> _pickTrackArtwork() async {
+    try {
+      final ArtworkDirectory folder;
+      if (Platform.isAndroid) {
+        final result = await PlatformBridge.pickSafTree();
+        final uri = result?['tree_uri'] as String?;
+        if (uri == null || uri.isEmpty) return;
+        folder = (
+          path: uri,
+          name: result?['display_name'] as String? ?? uri,
+          bookmark: '',
+        );
+      } else if (Platform.isIOS) {
+        final picked = await PlatformBridge.pickIosDirectory();
+        if (picked == null) return;
+        folder = (
+          path: picked.path,
+          name: picked.path,
+          bookmark: picked.bookmark,
+        );
+      } else {
+        final path = await pickDesktopDirectoryPath();
+        if (path == null) return;
+        folder = (path: path, name: path, bookmark: '');
+      }
+      await TrackArtworkFolder.instance.select(folder);
+    } catch (error) {
+      if (mounted) {
+        showAppSnackBar(
+          context,
+          content: Text(
+            context.l10n.snackbarFolderPickerFailed(
+              context.friendlyError(error),
+            ),
+          ),
+        );
+      }
+    }
   }
 
   /// How far ranking has learned the listener, and whether that ranks their
@@ -255,6 +320,8 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
     final accessibleNavigation = MediaQuery.accessibleNavigationOf(context);
     final autoMixActive =
         settings.autoMix && !(isDesktopPlatform && settings.exclusiveOutput);
+    // With AutoMix on, gapless joins only an album's songs played straight.
+    final gaplessApplies = !autoMixActive || settings.autoMixAlbumsStraight;
     // Linux opens a chosen ALSA device; the other desktops use the default.
     final linuxDevice =
         settings.exclusiveOutput &&
@@ -266,6 +333,8 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
     final chargingOption = settings.songAnalysis && Platform.isAndroid;
     final androidAudio =
         debugAndroidAudioSettingsOverride ?? Platform.isAndroid;
+    // Only Android keeps playing after the app leaves its recent apps.
+    final recentsOption = defaultTargetPlatform == TargetPlatform.android;
     return Scaffold(
       body: CustomScrollView(
         slivers: [
@@ -361,6 +430,41 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                         .setPlaybackNormalizationBoost(value),
                   ),
                 ],
+                if (fineVolumeAvailable)
+                  FutureBuilder<void>(
+                    future: FinePlayerVolume.instance.restore(),
+                    builder: (context, snapshot) =>
+                        ValueListenableBuilder<int?>(
+                          valueListenable: FinePlayerVolume.instance,
+                          builder: (context, percent, _) => SettingsSwitchItem(
+                            icon: Icons.tune_rounded,
+                            title: context.l10n.precisePlayerVolume,
+                            subtitle: context.l10n.precisePlayerVolumeHint,
+                            enabled:
+                                snapshot.connectionState ==
+                                ConnectionState.done,
+                            value: percent != null,
+                            onChanged: (enabled) async {
+                              if (!enabled &&
+                                  (percent ?? 100) < 100 &&
+                                  !await showAppConfirmDialog(
+                                    context,
+                                    title: context.l10n.confirmLoudVolumeTitle,
+                                    message:
+                                        context.l10n.precisePlayerVolumeReset,
+                                    confirmLabel:
+                                        context.l10n.confirmLoudVolumeContinue,
+                                    cancelIsDefault: true,
+                                  )) {
+                                return;
+                              }
+                              await FinePlayerVolume.instance.setPercent(
+                                enabled ? 100 : null,
+                              );
+                            },
+                          ),
+                        ),
+                  ),
                 SettingsSwitchItem(
                   icon: Icons.volume_up_outlined,
                   title: context.l10n.confirmLoudVolume,
@@ -400,13 +504,15 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                     context.l10n.gaplessPlaybackDescription,
                     if (settings.usbBitPerfect)
                       context.l10n.playbackOffWhileBitPerfect
+                    else if (autoMixActive && settings.autoMixAlbumsStraight)
+                      context.l10n.gaplessPlaybackAutoMixAlbums
                     else if (autoMixActive)
                       context.l10n.skipSilenceAutoMix,
                   ].join('\n\n'),
-                  value: settings.gaplessPlayback && !autoMixActive,
+                  value: settings.gaplessPlayback && gaplessApplies,
                   enabled:
                       settings.playerMode == 'internal' &&
-                      !autoMixActive &&
+                      gaplessApplies &&
                       !settings.usbBitPerfect,
                   onChanged: (value) => ref
                       .read(settingsProvider.notifier)
@@ -624,11 +730,11 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                 ),
               ],
             ),
-            // Mute and headphone routes come from mobile system audio.
-            if (!isDesktopPlatform)
-              ...settingsSectionSlivers(
-                title: context.l10n.playbackAutomation,
-                children: [
+            ...settingsSectionSlivers(
+              title: context.l10n.playbackAutomation,
+              children: [
+                // Mute and headphone routes come from mobile system audio.
+                if (!isDesktopPlatform) ...[
                   SettingsSwitchItem(
                     icon: Icons.volume_off_outlined,
                     title: context.l10n.playbackPauseOnMute,
@@ -653,7 +759,31 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                         .setHeadphoneResume(mode),
                   ),
                 ],
-              ),
+                SettingsSwitchItem(
+                  icon: Icons.shuffle,
+                  title: context.l10n.playbackShuffleWhenEmpty,
+                  subtitle: context.l10n.playbackShuffleWhenEmptyDescription,
+                  value: settings.shuffleLibraryWhenEmpty,
+                  enabled: settings.playerMode == 'internal',
+                  onChanged: (value) => ref
+                      .read(settingsProvider.notifier)
+                      .setShuffleLibraryWhenEmpty(value),
+                  showDivider: recentsOption,
+                ),
+                if (recentsOption)
+                  SettingsSwitchItem(
+                    icon: Icons.stop_circle_outlined,
+                    title: context.l10n.playbackStopWhenCleared,
+                    subtitle: context.l10n.playbackStopWhenClearedDescription,
+                    value: settings.stopWhenClearedFromRecents,
+                    enabled: settings.playerMode == 'internal',
+                    onChanged: (value) => ref
+                        .read(settingsProvider.notifier)
+                        .setStopWhenClearedFromRecents(value),
+                    showDivider: false,
+                  ),
+              ],
+            ),
             ...settingsSectionSlivers(
               title: context.l10n.playerCoverStyle,
               children: [
@@ -779,6 +909,28 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
             ...settingsSectionSlivers(
               title: context.l10n.motionArtwork,
               children: [
+                SettingsItem(
+                  icon: Icons.folder_outlined,
+                  title: context.l10n.trackArtworkFolder,
+                  subtitle: [
+                    if (TrackArtworkFolder.instance.folder case final folder?)
+                      folder.name,
+                    context.l10n.trackArtworkFolderHint,
+                  ].join('\n'),
+                  onTap: _pickTrackArtwork,
+                ),
+                if (TrackArtworkFolder.instance.enabled) ...[
+                  SettingsItem(
+                    icon: Icons.refresh,
+                    title: context.l10n.trackArtworkRefresh,
+                    onTap: TrackArtworkFolder.instance.refresh,
+                  ),
+                  SettingsItem(
+                    icon: Icons.folder_off_outlined,
+                    title: context.l10n.trackArtworkDisconnect,
+                    onTap: () => TrackArtworkFolder.instance.select(null),
+                  ),
+                ],
                 SettingsSwitchItem(
                   icon: Icons.motion_photos_on_outlined,
                   title: context.l10n.motionArtwork,
@@ -808,10 +960,14 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                     title: context.l10n.motionArtworkHideStatusBar,
                     subtitle:
                         context.l10n.motionArtworkHideStatusBarDescription,
-                    value: settings.hideStatusBarInFullScreenMotion,
+                    // Appearance's switch already hides it everywhere.
+                    value:
+                        settings.hideStatusBar ||
+                        settings.hideStatusBarInFullScreenMotion,
                     enabled:
                         settings.motionArtworkEnabled &&
-                        settings.fullScreenMotionArtwork,
+                        settings.fullScreenMotionArtwork &&
+                        !settings.hideStatusBar,
                     onChanged: (value) => ref
                         .read(settingsProvider.notifier)
                         .setHideStatusBarInFullScreenMotion(value),
@@ -857,6 +1013,17 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                 children: [
                   if (defaultTargetPlatform == TargetPlatform.windows)
                     const WindowsDolbySettingItem(),
+                  if (defaultTargetPlatform == TargetPlatform.windows &&
+                      settings.windowsDolbyEngine &&
+                      _dolbyLoudnessSupported)
+                    _WindowsDolbyLoudnessChoice(
+                      loudness: settings.windowsDolbyLoudness,
+                      normalized: settings.playbackNormalization,
+                      enabled: true,
+                      onChanged: (value) => ref
+                          .read(settingsProvider.notifier)
+                          .setWindowsDolbyLoudness(value),
+                    ),
                   ValueListenableBuilder<ExclusiveOutputStatus>(
                     valueListenable: playbackExclusiveStatus,
                     builder: (context, status, _) {
@@ -1059,7 +1226,13 @@ class _PlaybackSettingsPageState extends ConsumerState<PlaybackSettingsPage>
                                 volume == null
                                     ? context.l10n.usbBitPerfectPending
                                     : volume.available
-                                    ? '${volume.currentDb.toStringAsFixed(1)} dB'
+                                    ? [
+                                        '${volume.currentDb} dB',
+                                        if (volume.stepDb case final step?)
+                                          context.l10n.usbVolumeResolution(
+                                            step.toString(),
+                                          ),
+                                      ].join(' · ')
                                     : context.l10n.usbVolumeUnavailable,
                               ),
                               if (volume?.available == true)
@@ -1193,6 +1366,51 @@ class _HeadphoneResumeChoice extends StatelessWidget {
         'always': l10n.playbackHeadphonesAlways,
       },
       selected: mode,
+      enabled: enabled,
+      onChanged: onChanged,
+    );
+  }
+}
+
+/// Windows: how loud Dolby songs play, like most music or at Dolby's home
+/// theater level.
+class _WindowsDolbyLoudnessChoice extends StatelessWidget {
+  const _WindowsDolbyLoudnessChoice({
+    required this.loudness,
+    required this.normalized,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String loudness;
+
+  /// Volume normalization is on, which levels Dolby songs too.
+  final bool normalized;
+  final bool enabled;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final homeTheater = loudness == 'homeTheater';
+    var description = homeTheater
+        ? l10n.windowsDolbyLoudnessHomeTheaterDescription
+        : l10n.windowsDolbyLoudnessMatchDescription;
+    if (normalized) {
+      final note = homeTheater
+          ? l10n.windowsDolbyLoudnessNormalizedHomeTheater
+          : l10n.windowsDolbyLoudnessNormalized;
+      description = '$description $note';
+    }
+    return SettingsSegmentedRow(
+      icon: Icons.graphic_eq,
+      title: l10n.windowsDolbyLoudness,
+      description: description,
+      labels: {
+        'match': l10n.windowsDolbyLoudnessMatch,
+        'homeTheater': l10n.windowsDolbyLoudnessHomeTheater,
+      },
+      selected: homeTheater ? 'homeTheater' : 'match',
       enabled: enabled,
       onChanged: onChanged,
     );

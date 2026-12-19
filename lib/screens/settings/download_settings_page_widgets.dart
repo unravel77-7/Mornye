@@ -145,14 +145,10 @@ class _ServiceSelector extends ConsumerWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final extState = ref.watch(extensionProvider);
 
-    final extensionProviders = extState.extensions
-        .where((e) => e.enabled && e.hasDownloadProvider)
-        .toList();
-
-    final effectiveService =
-        extensionProviders.any((extension) => extension.id == currentService)
-        ? currentService
-        : '';
+    final extensionProviders = extState.downloadProviders();
+    final effectiveService = currentService.isEmpty
+        ? ''
+        : resolveEffectiveDownloadService(currentService, extState);
 
     // The desktop form: a note on its column, or a pop-up of the services
     // that reads Not set until one is chosen.
@@ -185,7 +181,7 @@ class _ServiceSelector extends ConsumerWidget {
     }
 
     return Padding(
-      padding: const EdgeInsets.all(12),
+      padding: settingsRowPadding(context, const EdgeInsets.all(12)),
       child: extensionProviders.isEmpty
           ? Row(
               children: [
@@ -208,6 +204,24 @@ class _ServiceSelector extends ConsumerWidget {
           : LayoutBuilder(
               builder: (context, constraints) {
                 const spacing = 8.0;
+                if (MornyeSettingsTheme.desktopList(context)) {
+                  // A computer's capsules wrap from the row's leading edge.
+                  return SizedBox(
+                    width: constraints.maxWidth,
+                    child: Wrap(
+                      spacing: spacing,
+                      runSpacing: spacing,
+                      children: [
+                        for (final extension in extensionProviders)
+                          SettingsChoiceChip(
+                            label: extension.displayName,
+                            isSelected: effectiveService == extension.id,
+                            onTap: () => onChanged(extension.id),
+                          ),
+                      ],
+                    ),
+                  );
+                }
                 final columns = (constraints.maxWidth / 320).floor().clamp(
                   2,
                   4,
@@ -247,7 +261,7 @@ class _MetadataSourceSelector extends ConsumerWidget {
     final extState = ref.watch(extensionProvider);
 
     final rawSearchProvider = settings.searchProvider?.trim() ?? '';
-    final primarySearchExtension = defaultSearchExtension(extState.extensions);
+    final primarySearchExtension = resolveSearchExtension(extState.extensions);
     // With no search extension the reason goes under the description: it
     // is too long for the chip.
     final defaultProviderLabel = primarySearchExtension == null

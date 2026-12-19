@@ -1,5 +1,22 @@
 part of 'queue_tab.dart';
 
+// The shell changes its bottom padding as the player and navigation bar
+// move. Only the thumb and NavBarSliverSpacer need to follow that inset.
+Widget _libraryPageScroller({
+  required String? Function(double fraction) labelAt,
+  required Widget child,
+}) => Builder(
+  builder: (context) {
+    final padding = MediaQuery.paddingOf(context);
+    return LibraryFastScroller(
+      topPadding: padding.top + kToolbarHeight,
+      bottomPadding: padding.bottom,
+      labelAt: labelAt,
+      child: child,
+    );
+  },
+);
+
 extension _QueueTabFilterWidgets on _QueueTabState {
   /// Count text left, action buttons right, always on one line; on narrow
   /// widths the buttons scale down instead of truncating the count.
@@ -66,6 +83,7 @@ extension _QueueTabFilterWidgets on _QueueTabState {
     required List<String> notCompletedItemIds,
     required bool listeningStatisticsEnabled,
     required _FilterContentData filterData,
+    required List<FolderPlaylist> folderPlaylists,
     required LibraryCollectionsState collectionState,
     required bool hasMoreLibrary,
     required bool isPageLoading,
@@ -232,11 +250,17 @@ extension _QueueTabFilterWidgets on _QueueTabState {
     // The tab-root Library keeps Songs to songs: collections live on the
     // Playlists page. Section pages opened from Mornye keep them inline.
     final rootLibrary = widget.librarySection == null;
-    final collectionEntries = filterMode == 'all' && !rootLibrary
+    // A Mornye computer's Songs table is songs alone as well: its
+    // collections lead All Playlists.
+    final desktopSections =
+        context.isMornye && isDesktopPlatform && !rootLibrary;
+    final collectionEntries =
+        filterMode == 'all' && !rootLibrary && !desktopSections
         ? _getVisibleCollectionEntries(collectionState)
         : const <_CollectionEntry>[];
     final collectionCount = collectionEntries.length;
-    final specialEntries = filterMode == 'playlists' && rootLibrary
+    final specialEntries =
+        filterMode == 'playlists' && (rootLibrary || desktopSections)
         ? _getVisibleCollectionEntries(collectionState)
               .where((entry) => entry.type != _CollectionEntryType.playlist)
               .toList(growable: false)
@@ -290,6 +314,62 @@ extension _QueueTabFilterWidgets on _QueueTabState {
       }
     } else {
       playlistIndexes = const <int>[];
+    }
+
+    // A computer sets playlists in the album grid's columns and margin.
+    final desktopPlaylistGrid = desktopSections;
+    final filePlaylists = filterMode == 'playlists' && !_isPlaylistSelectionMode
+        ? folderPlaylists
+              .where(
+                (file) => file.name.toLowerCase().contains(
+                  _searchQuery.trim().toLowerCase(),
+                ),
+              )
+              .toList()
+        : const <FolderPlaylist>[];
+    final playlistCount = playlistIndexes.length + filePlaylists.length;
+    final gridCount = specialEntries.length + playlistCount;
+
+    // Wishlist, Loved and Favorite artists lead the playlists grid.
+    Widget playlistGridCell(BuildContext context, int index) {
+      if (index < specialEntries.length) {
+        final entry = specialEntries[index];
+        return KeyedSubtree(
+          key: ValueKey('plgrid_special_${entry.type.name}'),
+          child: _buildAllTabGridCollectionItem(
+            context: context,
+            colorScheme: colorScheme,
+            entry: entry,
+            collectionState: collectionState,
+          ),
+        );
+      }
+      final listIndex = index - specialEntries.length;
+      if (listIndex >= playlistIndexes.length) {
+        final file = filePlaylists[listIndex - playlistIndexes.length];
+        return _buildCollectionGridItem(
+          context: context,
+          colorScheme: colorScheme,
+          icon: Icons.folder_outlined,
+          iconBgColor: colorScheme.primary,
+          title: file.name,
+          countLabel: '${file.source.displayName} / ${file.relativePath}',
+          onTap: () => pushPage<void>(
+            context,
+            (_) => FolderPlaylistScreen(playlist: file),
+          ),
+        );
+      }
+      final playlistIndex = playlistIndexes[listIndex];
+      return KeyedSubtree(
+        key: ValueKey('plgrid_${collectionState.playlists[playlistIndex].id}'),
+        child: _buildAllTabGridCollectionItem(
+          context: context,
+          colorScheme: colorScheme,
+          entry: _CollectionEntry.playlist(playlistIndex),
+          collectionState: collectionState,
+        ),
+      );
     }
 
     Widget leadGridCell(int index) {
@@ -364,6 +444,24 @@ extension _QueueTabFilterWidgets on _QueueTabState {
       _slideSelectItems = filteredUnifiedItems;
       _slideSelectItemIds = [for (final item in filteredUnifiedItems) item.id];
     }
+    PinnedRowLayout? songLayout() {
+      // Downloads and collection shortcuts have independent row heights.
+      if (leadCount != 0 || collectionCount != 0) return null;
+      return (
+        items: filteredUnifiedItems,
+        style: (
+          Theme.of(context),
+          Localizations.localeOf(context),
+          Directionality.of(context),
+          MediaQuery.textScalerOf(context),
+          MediaQuery.boldTextOf(context),
+          _sortMode,
+          _libraryQualityLabelMode,
+          _isSelectionMode,
+        ),
+      );
+    }
+
     Widget trackTile(UnifiedLibraryItem item, {required bool grid}) {
       // The first hold, and a hold on a selected song, drags to a playlist;
       // any other hold selects and follows the finger over more songs.
@@ -401,6 +499,23 @@ extension _QueueTabFilterWidgets on _QueueTabState {
                 child: tile,
               ),
       );
+    }
+
+    Widget listTile(BuildContext rowContext, int index) {
+      final item = filteredUnifiedItems[index];
+      final measure = PinnedSectionSliverList.measurementsOf(rowContext);
+      if (!_isSelectionMode && measure != null) {
+        return TrackCard.measureLibraryRow(
+          title: item.trackName,
+          subtitle: _librarySongSubtitle(
+            context,
+            item,
+            colorScheme,
+            measure: measure,
+          ),
+        );
+      }
+      return trackTile(item, grid: false);
     }
 
     // Songs, not Singles, offer Shuffle while the tools show. Another app
@@ -447,7 +562,23 @@ extension _QueueTabFilterWidgets on _QueueTabState {
       ),
     );
 
-    final content = CustomScrollView(
+    // A thumb sweep can jump an entire viewport every frame. Build only
+    // visible grid cells while held, then resume prefetching on release.
+    // Keep the same slivers so neither change rebuilds a visible card.
+    Widget scrollView({required List<Widget> slivers}) {
+      return Builder(
+        builder: (context) => CustomScrollView(
+          scrollCacheExtent:
+              historyViewMode == 'grid' &&
+                  LibraryFastScroller.draggingOf(context)
+              ? const ScrollCacheExtent.pixels(0)
+              : null,
+          slivers: slivers,
+        ),
+      );
+    }
+
+    final content = scrollView(
       slivers: [
         if (rootLibrary && (filterMode == 'albums' || filterMode == 'singles'))
           SliverToBoxAdapter(child: _buildAlbumsModeToggle(context)),
@@ -613,18 +744,29 @@ extension _QueueTabFilterWidgets on _QueueTabState {
             ),
           ),
 
-        if (filterMode == 'playlists' &&
-            (playlistIndexes.isNotEmpty || specialEntries.isNotEmpty)) ...[
+        if (filterMode == 'playlists' && gridCount > 0 && desktopPlaylistGrid)
+          // Create playlist sits in the toolbar there, and no count leads.
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              DesktopAlbumGrid.edge + wideListInset(context),
+              30,
+              DesktopAlbumGrid.edge + wideListInset(context),
+              0,
+            ),
+            sliver: SliverDesktopAlbumGrid(
+              itemCount: gridCount,
+              itemBuilder: playlistGridCell,
+            ),
+          )
+        else if (filterMode == 'playlists' && gridCount > 0) ...[
           SliverToBoxAdapter(
             child: _countHeaderRow(
               context,
               // With Loved and Wishlist leading the grid, count every tile as
               // the tab does.
               specialEntries.isEmpty
-                  ? context.l10n.queuePlaylistCount(playlistIndexes.length)
-                  : context.l10n.itemCount(
-                      specialEntries.length + playlistIndexes.length,
-                    ),
+                  ? context.l10n.queuePlaylistCount(playlistCount)
+                  : context.l10n.itemCount(gridCount),
               [
                 // Hidden while selecting, but its room stays: the cards
                 // under the row do not jump up.
@@ -657,34 +799,10 @@ extension _QueueTabFilterWidgets on _QueueTabState {
               mainAxisSpacing: 12,
               crossAxisSpacing: 12,
               childAspectRatio: 0.72,
-              delegate: SliverChildBuilderDelegate((context, index) {
-                // Wishlist, Loved and Favorite artists lead the grid.
-                if (index < specialEntries.length) {
-                  final entry = specialEntries[index];
-                  return KeyedSubtree(
-                    key: ValueKey('plgrid_special_${entry.type.name}'),
-                    child: _buildAllTabGridCollectionItem(
-                      context: context,
-                      colorScheme: colorScheme,
-                      entry: entry,
-                      collectionState: collectionState,
-                    ),
-                  );
-                }
-                final playlistIndex =
-                    playlistIndexes[index - specialEntries.length];
-                return KeyedSubtree(
-                  key: ValueKey(
-                    'plgrid_${collectionState.playlists[playlistIndex].id}',
-                  ),
-                  child: _buildAllTabGridCollectionItem(
-                    context: context,
-                    colorScheme: colorScheme,
-                    entry: _CollectionEntry.playlist(playlistIndex),
-                    collectionState: collectionState,
-                  ),
-                );
-              }, childCount: specialEntries.length + playlistIndexes.length),
+              delegate: SliverChildBuilderDelegate(
+                playlistGridCell,
+                childCount: gridCount,
+              ),
             ),
           ),
         ],
@@ -770,15 +888,17 @@ extension _QueueTabFilterWidgets on _QueueTabState {
             _buildSectionedTrackSlivers(
               context: context,
               items: filteredUnifiedItems,
+              rowLayout: songLayout(),
               leadCount: leadCount,
               leadBuilder: leadListCell,
-              rowBuilder: (index) =>
-                  trackTile(filteredUnifiedItems[index], grid: false),
+              rowBuilder: listTile,
             )
           else
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: wideListInset(context)),
-              sliver: SliverList(
+              sliver: PinnedSectionSliverList(
+                headerIndexes: const [],
+                rowLayout: songLayout(),
                 delegate: SliverChildBuilderDelegate(
                   (context, index) {
                     if (index < collectionCount) {
@@ -801,7 +921,7 @@ extension _QueueTabFilterWidgets on _QueueTabState {
                         key: ValueKey(item.id),
                         index: afterCollections,
                         count: leadCount + filteredUnifiedItems.length,
-                        child: trackTile(item, grid: false),
+                        child: listTile(context, trackIndex),
                       );
                     }
                     return const SizedBox.shrink();
@@ -817,8 +937,7 @@ extension _QueueTabFilterWidgets on _QueueTabState {
             (filterMode != 'albums' ||
                 (filteredGroupedAlbums.isEmpty &&
                     filteredGroupedLocalAlbums.isEmpty)) &&
-            (filterMode != 'playlists' ||
-                (playlistIndexes.isEmpty && specialEntries.isEmpty)) &&
+            (filterMode != 'playlists' || gridCount == 0) &&
             !showFilteringIndicator &&
             !isPageLoading)
           SliverFillRemaining(
@@ -909,12 +1028,7 @@ extension _QueueTabFilterWidgets on _QueueTabState {
         hasMoreLibrary: hasMoreLibrary,
         isPageLoading: isPageLoading,
       ),
-      child: LibraryFastScroller(
-        topPadding: MediaQuery.paddingOf(context).top + kToolbarHeight,
-        bottomPadding: context.navBarBottomInset,
-        labelAt: labelAt,
-        child: content,
-      ),
+      child: _libraryPageScroller(labelAt: labelAt, child: content),
     );
 
     if (historyViewMode != 'grid') return scrollAwareContent;
@@ -1149,8 +1263,8 @@ extension _QueueTabFilterWidgets on _QueueTabState {
           badgeIcon: Icons.music_note,
           coverUrl: album.coverUrl,
           pin: HomePin.album(
-            source: 'downloaded',
-            albumKey: album.key,
+            source: album.mixedAlbumKey == null ? 'downloaded' : 'mixed',
+            albumKey: album.mixedAlbumKey ?? album.key,
             name: album.albumName,
             artist: album.artistName,
             cover: album.coverUrl,

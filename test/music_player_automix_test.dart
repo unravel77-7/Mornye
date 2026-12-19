@@ -9,6 +9,7 @@ import 'package:mornye/services/playback_notification.dart';
 import 'package:mornye/models/automix_options.dart';
 import 'package:mornye/services/automix_status.dart';
 import 'package:mornye/services/playback_deck.dart';
+import 'package:mornye/utils/logger.dart';
 
 import 'support/music_player_automix_harness.dart';
 
@@ -26,6 +27,15 @@ final _passTracks = [
       artist: 'Artist',
     ),
 ];
+
+PlayableMedia _albumSong(String id, int track) => PlayableMedia(
+  id: id,
+  source: '/$id.flac',
+  title: id,
+  artist: 'Artist',
+  album: 'Album',
+  trackNumber: track,
+);
 
 void main() {
   setUpMusicPlayerHarness();
@@ -84,6 +94,35 @@ void main() {
       expect(native.live, {'music-player'});
       expect(native.lastVolume('music-player'), 1);
       expect(analyzer.calls, isEmpty);
+    },
+  );
+
+  test(
+    'Autoplay waits for a search queue before choosing suggestions',
+    () async {
+      var reads = 0;
+      autoplayLoader = (_) async {
+        reads++;
+        return _tracks;
+      };
+      setAutoplayEnabled(true);
+      final ready = Completer<void>();
+      await handler.playWithQueue(_tracks.first, (_) async {
+        await ready.future;
+        return (items: [_tracks.first, _tracks[1]], index: 0);
+      });
+      await pumpEventQueue();
+      expect(reads, 0);
+      ready.complete();
+      await _until(() => handler.queue.value.length == 3);
+      expect(reads, 1);
+      expect(handler.queue.value.map((item) => item.id), [
+        'one',
+        'two',
+        'three',
+      ]);
+      expect(handler.queue.value[1].extras?['autoplay'], isNull);
+      expect(handler.queue.value.last.extras?['autoplay'], true);
     },
   );
 
@@ -223,6 +262,32 @@ void main() {
       expect(native.sources['music-player'], '/three.flac');
     },
   );
+
+  test('Autoplay looks up songs for the last manually queued track', () async {
+    PlayableMedia song(String id, String genre) => PlayableMedia(
+      id: id,
+      source: '/$id.flac',
+      title: id,
+      artist: id,
+      genre: genre,
+    );
+    final rock = song('rock', 'Rock'), jazz = song('jazz', 'Jazz');
+    final seeds = <String>[];
+    autoplayLoader = (seed) async {
+      seeds.add(seed.id);
+      return [song('more rock', 'Rock'), song('more jazz', 'Jazz')];
+    };
+    await handler.setQueueAndPlay([rock, jazz]);
+    setAutoplayEnabled(true);
+    await _until(() => handler.queue.value.length == 4);
+    expect(seeds, ['jazz']);
+    expect(handler.queue.value.map((item) => item.id), [
+      'rock',
+      'jazz',
+      'more jazz',
+      'more rock',
+    ]);
+  });
 
   test('Autoplay remembers a manual play from a replaced queue', () async {
     final played = _tracks.first;
@@ -1113,6 +1178,78 @@ void main() {
   );
 
   fakeTimeTest(
+    'the next track of an album plays straight, without analysis',
+    () async {
+      setAutoMixEnabled(true);
+      await handler.setQueueAndPlay([
+        _albumSong('a1', 1),
+        _albumSong('a2', 2),
+        _albumSong('a3', 3),
+      ]);
+      native.positions['music-player'] = 56000;
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(analyzer.calls, isEmpty);
+      expect(effectRenderer.tails, isEmpty);
+      expect(native.live, {'music-player'});
+      expect(autoMixPreparing.value, isFalse);
+      expect(autoMixStatus.value, AutoMixStatus.idle);
+
+      // Gapless is off here, so the ordinary transition loads the song.
+      await native.complete('music-player');
+      await _until(() => handler.mediaItem.value?.id == 'a2');
+      expect(native.sources['music-player'], '/a2.flac');
+      expect(native.playing, {'music-player'});
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(analyzer.calls, isEmpty);
+    },
+  );
+
+  fakeTimeTest(
+    'a mix into an album finishes before gapless joins its next track',
+    () async {
+      setGaplessEnabled(true);
+      setAutoMixEnabled(true);
+      await handler.setQueueAndPlay([
+        _tracks.first,
+        _albumSong('a1', 1),
+        _albumSong('a2', 2),
+      ]);
+      await _until(() => analyzer.calls.length >= 2);
+      await _until(
+        () => native.calls.any((call) => call.$2 == 'setPlaybackRate'),
+      );
+      final incoming = native.prepared;
+      native.positions['music-player'] = 55000;
+      await _until(() => handler.mediaItem.value?.id == 'a1');
+      expect(autoMixStatus.value, isNot(AutoMixStatus.idle));
+      native.positions[incoming] = 45000;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      // No gapless deck while the mix is audible.
+      expect(
+        native.live.where((id) => id.startsWith('music-gapless-')),
+        isEmpty,
+      );
+
+      await Future<void>.delayed(const Duration(seconds: 14));
+      expect(autoMixStatus.value, AutoMixStatus.idle);
+      expect(native.rates[incoming], 1);
+      await _until(
+        () => native.live.any((id) => id.startsWith('music-gapless-')),
+      );
+      final next = native.live.singleWhere(
+        (id) => id.startsWith('music-gapless-'),
+      );
+      await _until(() => native.sources[next] == '/a2.flac');
+      expect(analyzer.calls, hasLength(2));
+
+      await native.complete(incoming);
+      await _until(() => handler.mediaItem.value?.id == 'a2');
+      expect(native.playing, {next});
+      expect(native.live, {next});
+    },
+  );
+
+  fakeTimeTest(
     'handoff publishes native duration and ignores outgoing completion',
     () async {
       final incoming = await startMix();
@@ -1217,6 +1354,9 @@ void main() {
   fakeTimeTest(
     'unverified beat alignment uses an unstretched crossfade',
     () async {
+      final logging = LogBuffer.loggingEnabled;
+      LogBuffer.loggingEnabled = true;
+      addTearDown(() => LogBuffer.loggingEnabled = logging);
       analyzer.matchBeats = true;
       await prepare();
       final incoming = native.prepared;
@@ -1236,6 +1376,19 @@ void main() {
       expect(autoMixStatus.value, AutoMixStatus.crossfading);
       expect(handler.playbackState.value.speed, 1);
       expect(native.rates[incoming], 1);
+      // The warning lists every try, so a report shows how the seeks went.
+      final warning = LogBuffer().entries.lastWhere(
+        (entry) => entry.message.contains('AutoMix alignment exceeded'),
+      );
+      expect(
+        warning.message,
+        matches(
+          RegExp(
+            r'tries=(-?\d+/){3}-?\d+ms, reads=(\d+/){3}\d+ms, '
+            r'seeks=(\d+/){2}\d+ms, engines=\w+->\w+',
+          ),
+        ),
+      );
     },
   );
 
@@ -1427,6 +1580,32 @@ void main() {
     expect(native.lastVolume(effect), anyOf(isNull, 0));
     expect(native.playing, contains('music-player'));
   });
+
+  test(
+    'a delayed position reply cannot hand the outro to the effect deck',
+    () async {
+      setAutoMixOptions(const AutoMixOptions(effect: AutoMixEffect.muffled));
+      await prepare();
+      await _until(
+        () => native.sources.values.any((path) => path.endsWith('/tail.wav')),
+      );
+      final effect = native.sources.entries
+          .singleWhere((e) => e.value.endsWith('/tail.wav'))
+          .key;
+      final ready = native.resumeGates[effect] = Completer<void>();
+      native.positions['music-player'] = 55000;
+      await _until(
+        () => native.calls.any((c) => c.$1 == effect && c.$2 == 'resume'),
+      );
+      final stale = native.positionReplies['music-player'] = Completer<int?>();
+      ready.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      stale.complete(55000);
+      await _until(() => handler.mediaItem.value?.id == 'two');
+      expect(native.live, isNot(contains(effect)));
+      expect(native.playing, contains('music-player'));
+    },
+  );
 
   test('effect rendering failure retains ordinary crossfade', () async {
     effectRenderer.fail = true;

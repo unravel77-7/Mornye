@@ -15,12 +15,15 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/app_icon.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/desktop/context_menu.dart';
 import 'package:mornye/widgets/desktop/desktop_commands.dart';
 import 'package:mornye/widgets/desktop/desktop_inspector.dart';
 import 'package:mornye/widgets/desktop/desktop_now_playing.dart';
 import 'package:mornye/widgets/desktop/desktop_player_bar.dart';
 import 'package:mornye/widgets/desktop/desktop_row_ink.dart';
+import 'package:mornye/widgets/desktop/desktop_sidebar_playlist_menu.dart';
 import 'package:mornye/widgets/desktop/desktop_window.dart';
+import 'package:mornye/widgets/nav_destination_icons.dart';
 import 'package:mornye/widgets/profile_avatar.dart';
 import 'package:mornye/widgets/no_scrollbars.dart';
 
@@ -43,7 +46,7 @@ class DesktopSidebarLink {
     required this.id,
     required this.icon,
     required this.label,
-    this.badgeCount = 0,
+    this.watchCount,
   });
 
   /// Identifies the link to [DesktopShellLayout.onOpenLibraryLink] and
@@ -51,7 +54,7 @@ class DesktopSidebarLink {
   final String id;
   final IconData icon;
   final String label;
-  final int badgeCount;
+  final int Function(WidgetRef)? watchCount;
 
   /// The link id of the user playlist [id].
   static String playlistId(String id) => 'playlist:$id';
@@ -85,14 +88,21 @@ class DesktopDestination {
     required this.icon,
     required this.selectedIcon,
     required this.label,
-    this.badgeCount = 0,
+    this.watchCount,
   });
 
   final ShellTab tab;
   final IconData icon;
   final IconData selectedIcon;
   final String label;
-  final int badgeCount;
+  final int Function(WidgetRef)? watchCount;
+
+  Widget _railIcon({required bool selected}) {
+    final child = AppIcon(selected ? selectedIcon : icon);
+    final watch = watchCount;
+    if (watch == null) return child;
+    return NavigationBadge(watchCount: watch, animate: false, child: child);
+  }
 }
 
 /// The desktop shell: navigation on the leading edge, the content pane and
@@ -252,9 +262,26 @@ class DesktopShellLayout extends ConsumerWidget {
           nowPlaying: nowPlaying,
         ),
         child: _WindowBreakpoints(
-          builder: (context, breakpoints) =>
-              _shell(context, showPlayer, breakpoints),
+          builder: (context, breakpoints) => _titleBarColored(
+            context,
+            _shell(context, showPlayer, breakpoints),
+          ),
         ),
+      );
+
+  /// A native title bar takes the navigation's color, so the two read as one
+  /// frame around the content.
+  Widget _titleBarColored(BuildContext context, Widget shell) =>
+      ValueListenableBuilder<Color?>(
+        valueListenable: ShellNavigationService.chromeSurface,
+        builder: (context, tint, shell) => DesktopTitleBarColor(
+          layer: 1,
+          color: context.isMornye
+              ? DesktopSidebar.panelColor(context, tint)
+              : Theme.of(context).colorScheme.surfaceContainer,
+          child: shell!,
+        ),
+        child: shell,
       );
 
   Widget _shell(
@@ -860,16 +887,8 @@ class DesktopNavigationRail extends StatelessWidget {
         destinations: [
           for (final destination in destinations)
             NavigationRailDestination(
-              icon: Badge(
-                isLabelVisible: destination.badgeCount > 0,
-                label: Text('${destination.badgeCount}'),
-                child: AppIcon(destination.icon),
-              ),
-              selectedIcon: Badge(
-                isLabelVisible: destination.badgeCount > 0,
-                label: Text('${destination.badgeCount}'),
-                child: AppIcon(destination.selectedIcon),
-              ),
+              icon: destination._railIcon(selected: false),
+              selectedIcon: destination._railIcon(selected: true),
               label: Text(destination.label),
             ),
         ],
@@ -1427,13 +1446,7 @@ class _RailDestinationState extends State<_RailDestination> {
             color: _foreground(Theme.of(context).colorScheme),
             size: 24,
           ),
-          child: Badge(
-            isLabelVisible: destination.badgeCount > 0,
-            label: Text('${destination.badgeCount}'),
-            child: AppIcon(
-              widget.selected ? destination.selectedIcon : destination.icon,
-            ),
-          ),
+          child: destination._railIcon(selected: widget.selected),
         ),
       ),
     );
@@ -1557,7 +1570,12 @@ class DesktopSidebar extends ConsumerWidget {
   static Color panelColor(BuildContext context, Color? tint) {
     final scheme = Theme.of(context).colorScheme;
     final dark = scheme.brightness == Brightness.dark;
-    final base = dark ? const Color(0xff282828) : const Color(0xffefeff3);
+    // Pure black keeps the sidebar gray it had before 5.5.
+    final base = !dark
+        ? const Color(0xffefeff3)
+        : MornyeTheme.pureBlackOf(context)
+        ? const Color(0xff1e1e20)
+        : const Color(0xff282828);
     if (tint == null) return base;
     return Color.lerp(base, tint, dark ? 0.32 : 0.18)!;
   }
@@ -1579,7 +1597,7 @@ class DesktopSidebar extends ConsumerWidget {
         key: search ? const ValueKey('desktop-sidebar-search') : null,
         icon: destination.icon,
         label: destination.label,
-        badgeCount: destination.badgeCount,
+        watchCount: destination.watchCount,
         selected: destination.tab == selected,
         onTap: search
             ? ShellNavigationService.requestSearch
@@ -1612,39 +1630,57 @@ class DesktopSidebar extends ConsumerWidget {
         Widget linkRow(DesktopSidebarLink link) => _SidebarRow(
           icon: link.icon,
           label: link.label,
-          badgeCount: link.badgeCount,
+          watchCount: link.watchCount,
           selected: link.id == current,
           onTap: () => openLink!(link.id),
         );
-        // The source list scrolls without a scrollbar.
+        final navigationRows = [
+          for (final destination in topLevel) destinationRow(destination),
+          if (links.isNotEmpty) ...[
+            _SidebarSectionHeader(l10n.navLibrary),
+            for (final link in links) linkRow(link),
+          ],
+          if (openLink != null) ...[
+            _SidebarSectionHeader(l10n.searchPlaylists),
+            linkRow(
+              DesktopSidebarLink(
+                id: DesktopSidebarLink.allPlaylistsId,
+                icon: CupertinoIcons.square_grid_2x2,
+                label: l10n.desktopAllPlaylists,
+              ),
+            ),
+          ],
+        ];
         return NoScrollbars(
-          child: ListView(
+          child: ListView.builder(
             padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-            children: [
-              for (final destination in topLevel) destinationRow(destination),
-              if (links.isNotEmpty) ...[
-                _SidebarSectionHeader(l10n.navLibrary),
-                for (final link in links) linkRow(link),
-              ],
-              if (openLink != null) ...[
-                _SidebarSectionHeader(l10n.searchPlaylists),
-                linkRow(
+            itemCount: navigationRows.length + playlists.length,
+            itemBuilder: (_, index) {
+              if (index < navigationRows.length) return navigationRows[index];
+              final playlist = playlists[index - navigationRows.length];
+              final id = DesktopSidebarLink.playlistId(playlist.id);
+              return DesktopContextMenuRegion(
+                onContextMenu: (position) => showSidebarPlaylistMenu(
+                  context,
+                  ref,
+                  playlist,
+                  position,
+                  onOpen: () => openLink!(id),
+                  onDeleted: () {
+                    if (desktopSidebarLink.value == id) {
+                      openLink!(DesktopSidebarLink.allPlaylistsId);
+                    }
+                  },
+                ),
+                child: linkRow(
                   DesktopSidebarLink(
-                    id: DesktopSidebarLink.allPlaylistsId,
-                    icon: CupertinoIcons.square_grid_2x2,
-                    label: l10n.desktopAllPlaylists,
+                    id: id,
+                    icon: CupertinoIcons.music_note_list,
+                    label: playlist.name,
                   ),
                 ),
-                for (final playlist in playlists)
-                  linkRow(
-                    DesktopSidebarLink(
-                      id: DesktopSidebarLink.playlistId(playlist.id),
-                      icon: CupertinoIcons.music_note_list,
-                      label: playlist.name,
-                    ),
-                  ),
-              ],
-            ],
+              );
+            },
           ),
         );
       },
@@ -2024,14 +2060,14 @@ class _SidebarSectionHeader extends StatelessWidget {
 /// One source-list row: a 32pt row inset 6pt from the
 /// panel, an 18pt accent icon and a 13pt label, and an optional count. The
 /// selected row gets a rounded translucent fill and a semibold label.
-class _SidebarRow extends StatelessWidget {
+class _SidebarRow extends ConsumerWidget {
   const _SidebarRow({
     super.key,
     required this.icon,
     required this.label,
     required this.selected,
     required this.onTap,
-    this.badgeCount = 0,
+    this.watchCount,
   });
 
   /// Row height at the default text size; larger text grows the row.
@@ -2054,13 +2090,14 @@ class _SidebarRow extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
-  final int badgeCount;
+  final int Function(WidgetRef)? watchCount;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final borderRadius = BorderRadius.circular(radius);
+    final badgeCount = watchCount?.call(ref) ?? 0;
     final badge = badgeCount > 0 ? '$badgeCount' : null;
     // The row names itself, so it has no tooltip, as in the reference app.
     return Semantics(

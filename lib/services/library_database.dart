@@ -155,6 +155,8 @@ class LibraryDatabase {
     required String query,
     required LibrarySearchKind kind,
     required bool includeLocal,
+    String? source,
+    String? sourceId,
     int limit = 40,
     int offset = 0,
     bool typosOnly = false,
@@ -177,6 +179,8 @@ class LibraryDatabase {
             query: query,
             kind: kind,
             includeLocal: includeLocal,
+            source: source,
+            sourceId: sourceId,
             limit: limit,
             offset: offset,
             typosOnly: typosOnly,
@@ -186,15 +190,15 @@ class LibraryDatabase {
     );
   }
 
-  /// Lyrics keeps a disposable cache beside the authoritative song indexes.
-  Future<Database> openLyricsSearchDatabase() async {
+  /// The library connection with download history attached as history_db.
+  Future<Database> openWithHistory() async {
     final db = await database;
     await _ensureHistoryAttached(db);
     return db;
   }
 
   Future<void> invalidateLyricsSearch(String path) async {
-    final db = await openLyricsSearchDatabase();
+    final db = await openWithHistory();
     await LibraryLyricsSearchStore.invalidateStored(db, path);
   }
 
@@ -241,7 +245,7 @@ class LibraryDatabase {
     String? albumArtist,
     String artistName,
   ) {
-    return '${normalizeLookupText(albumName)}|${normalizeLookupText(albumArtist ?? artistName)}';
+    return sqlite.libraryAlbumKey(albumName, albumArtist, artistName);
   }
 
   /// Removes rows from one source whose normalized path keys already exist in
@@ -511,6 +515,19 @@ class LibraryDatabase {
     QueueLibraryDbQuery request,
   ) => _queueRead(
     (store) => store.trackPage(request),
+    includeLocal: request.includeLocal,
+    sizes: request,
+    rebuild: isAlbumCompletenessFilter(request.metadata),
+  );
+
+  /// Reads the playable rows in Songs order, without paging limits.
+  /// A shadow snapshot retry may decode the same row again.
+  Future<List<T>> readPlaybackTracks<T extends Object>(
+    QueueLibraryDbQuery request,
+    T Function(Map<String, Object?> row) decode, {
+    bool Function()? isCancelled,
+  }) => _queueRead(
+    (store) => store.playbackTracks(request, decode, isCancelled: isCancelled),
     includeLocal: request.includeLocal,
     sizes: request,
     rebuild: isAlbumCompletenessFilter(request.metadata),

@@ -26,6 +26,7 @@ import 'package:mornye/widgets/decorative_phase.dart';
 import 'package:mornye/widgets/mornye_album_pick.dart';
 import 'package:mornye/widgets/mornye_mix_banner.dart';
 
+import 'support/album_cover.dart';
 import 'support/fixed_settings.dart';
 
 final _songs = [
@@ -54,12 +55,13 @@ LibraryMixView _mix(String label) => LibraryMixView(
   items: _songs,
 );
 
-ExploreItem _feed(String id, String type) => ExploreItem(
+ExploreItem _feed(String id, String type, {String? coverUrl}) => ExploreItem(
   id: id,
   uri: id,
   type: type,
   name: 'Feed $id',
   artists: 'Feed artist',
+  coverUrl: coverUrl,
   providerId: 'example',
 );
 
@@ -74,6 +76,8 @@ LibraryBrowseEntry _album(int index) => LibraryBrowseEntry(
 
 /// Mornye's Home with every kind of Top Pick to offer.
 Widget _home({
+  String? feedCover,
+  String? releaseCover,
   bool lowEnd = false,
   bool reducedMotion = false,
   bool banners = true,
@@ -85,6 +89,7 @@ Widget _home({
           id: 'new',
           name: 'Fresh',
           artist: 'Favorite',
+          coverUrl: releaseCover,
           providerId: 'example',
           date: DateTime(2026, 11, 20),
         ),
@@ -104,7 +109,7 @@ Widget _home({
     ),
     homeTopPicksProvider.overrideWith(
       (ref) async => [
-        _feed('a', 'album'),
+        _feed('a', 'album', coverUrl: feedCover),
         if (banners) _feed('p', 'playlist'),
         // The feed's copy of the new release.
         _feed('new', 'album'),
@@ -237,6 +242,30 @@ void main() {
     expect(card('Fresh').left - card('Rock Mix').left, 280);
   });
 
+  testWidgets('a computer sets the Top Picks page in rows, not shelves', (
+    tester,
+  ) async {
+    debugDesktopPlatformOverride = true;
+    addTearDown(() => debugDesktopPlatformOverride = null);
+    await _open(tester, _home(), size: const Size(1400, 2400));
+    await tester.tap(find.text('Top Picks for You'));
+    for (var frame = 0; frame < 10; frame++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(tester.takeException(), isNull);
+    Rect card(String title) => tester.getRect(
+      find
+          .ancestor(of: find.text(title), matching: find.byType(ClipRRect))
+          .first,
+    );
+    // Every album shows at once; the fifth starts a second row of 260pt
+    // cards 20pt apart.
+    expect(card('Owned 0').size.width, 260);
+    expect(card('Owned 1').left - card('Owned 0').left, 280);
+    expect(card('Owned 4').left, card('Owned 0').left);
+    expect(card('Owned 4').top - card('Owned 0').bottom, 20);
+  });
+
   testWidgets('a card says where its album or playlist is from', (
     tester,
   ) async {
@@ -285,6 +314,36 @@ void main() {
     }
     expect(tester.takeException(), isNull);
   });
+
+  for (final release in [false, true]) {
+    testWidgets('opening a Top Pick keeps the artwork (release: $release)', (
+      tester,
+    ) async {
+      await checkOpeningCover(
+        tester,
+        // At 400 logical pixels each card takes 61% of the width.
+        cacheWidth: 244,
+        open: (cover) async {
+          await _open(
+            tester,
+            release ? _home(releaseCover: cover) : _home(feedCover: cover),
+          );
+          final shelf = _shelf();
+          final title = find.descendant(
+            of: shelf,
+            matching: find.text(release ? 'Fresh' : 'Feed a'),
+          );
+          await tester.scrollUntilVisible(title, 120, scrollable: shelf);
+          await tester.pump(const Duration(milliseconds: 400));
+          final card = find.ancestor(
+            of: title,
+            matching: find.byType(MornyeAlbumPick),
+          );
+          await tester.tapAt(tester.getCenter(card));
+        },
+      );
+    });
+  }
 
   testWidgets('the title opens Top Picks kind by kind, a shelf each', (
     tester,

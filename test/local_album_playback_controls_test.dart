@@ -8,15 +8,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/album_track_time.dart';
+import 'package:mornye/providers/collection_suggestions_provider.dart';
+import 'package:mornye/providers/library_browse_provider.dart';
 import 'package:mornye/providers/music_player_provider.dart';
 import 'package:mornye/providers/playback_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/routes/mornye_zoom_route.dart';
 import 'package:mornye/screens/local_album_screen.dart';
+import 'package:mornye/services/collection_suggestions.dart';
 import 'package:mornye/services/library_database.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/widgets/album_detail_header.dart';
 import 'package:mornye/widgets/album_track_tile.dart';
+import 'package:mornye/widgets/mornye_context_menu.dart';
 import 'package:mornye/widgets/song_row_tap.dart';
 import 'package:mornye/widgets/track_card.dart';
 
@@ -73,6 +78,66 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('local album defers related queries until the zoom settles', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(430, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final navigator = GlobalKey<NavigatorState>();
+    var relatedReads = 0;
+    var suggestionReads = 0;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          libraryBrowsePageLoaderProvider.overrideWithValue((_) async {
+            relatedReads++;
+            return const LibraryBrowsePage([]);
+          }),
+          collectionSuggestionsProvider.overrideWith((_, _) async {
+            suggestionReads++;
+            return CollectionSuggestions.empty;
+          }),
+        ],
+        child: MaterialApp(
+          navigatorKey: navigator,
+          theme: MornyeTheme.build(Brightness.light),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(),
+        ),
+      ),
+    );
+    final route = MornyeZoomPageRoute<void>(
+      cardBounds: () => const Rect.fromLTWH(20, 200, 160, 160),
+      builder: (_) => LocalAlbumScreen(
+        albumName: 'Album',
+        artistName: 'Artist',
+        tracks: [
+          LocalLibraryItem(
+            id: 'song',
+            trackName: 'Song',
+            artistName: 'Artist',
+            albumName: 'Album',
+            filePath: 'network://library/song.flac',
+            scannedAt: DateTime(2026),
+          ),
+        ],
+      ),
+    );
+    unawaited(navigator.currentState!.push(route));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(route.animation!.status, AnimationStatus.forward);
+    expect(find.byType(AlbumTrackTile), findsOneWidget);
+    expect((relatedReads, suggestionReads), (0, 0));
+
+    await _settle(tester);
+    expect(route.animation!.status, AnimationStatus.completed);
+    expect((relatedReads, suggestionReads), (1, 1));
+  });
+
   for (final mornye in [false, true]) {
     for (final tapPlays in [false, true]) {
       testWidgets(
@@ -86,6 +151,8 @@ void main() {
 
 /// With [tapPlays] the row tap does what the row's Play button does
 /// otherwise, and the row shows a details button instead of a play glyph.
+/// A Mornye phone row shows a More glyph instead, whose menu starts with
+/// Play or Pause.
 Future<void> _pauseAndResume(
   WidgetTester tester, {
   required bool mornye,
@@ -160,19 +227,48 @@ Future<void> _pauseAndResume(
   );
   Finder rowText(int number, String value) =>
       find.descendant(of: row(number), matching: find.text(value));
-  expect(rowText(1, 'Artist'), findsOneWidget);
+  // A Mornye phone row leaves out the album's own artist.
+  expect(rowText(1, 'Artist'), mornye ? findsNothing : findsOneWidget);
   expect(rowText(1, '3:46'), findsOneWidget);
   final settings = container.read(settingsProvider.notifier);
   settings.setAlbumTrackTime(AlbumTrackTime.padded);
   settings.setShowAlbumTrackFormat(true);
   await tester.pump();
-  expect(rowText(1, 'Artist • FLAC'), findsOneWidget);
+  expect(rowText(1, mornye ? 'FLAC' : 'Artist • FLAC'), findsOneWidget);
   expect(rowText(1, '03:46'), findsOneWidget);
   expect(rowText(2, '00:00'), findsNothing);
-  Finder rowButton(int number) => tapPlays
-      ? find.text('Song $number')
-      : find.descendant(of: row(number), matching: find.byType(IconButton));
-  final rowGlyph = tapPlays ? findsNothing : findsOneWidget;
+  Future<void> tapRow(int number, String menuLabel) async {
+    if (tapPlays || !mornye) {
+      final target = tapPlays
+          ? find.text('Song $number')
+          : find.descendant(of: row(number), matching: find.byType(IconButton));
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      return;
+    }
+    final more = find.descendant(
+      of: row(number),
+      matching: findByTooltip('Show menu'),
+    );
+    await tester.ensureVisible(more);
+    await tester.tap(more);
+    await _settle(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(MornyeContextMenu),
+        matching: find.text(menuLabel),
+      ),
+    );
+  }
+
+  final rowGlyph = tapPlays || mornye ? findsNothing : findsOneWidget;
+  expect(
+    find.descendant(
+      of: find.byType(AlbumTrackTile),
+      matching: findByTooltip('Show menu'),
+    ),
+    mornye ? findsNWidgets(2) : findsNothing,
+  );
   // Material joins the album's rows as the Library does; Mornye rows stay
   // flat.
   TrackCard card(int number) => tester.widget(
@@ -191,7 +287,7 @@ Future<void> _pauseAndResume(
   expect((segment(2).first, segment(2).last), (false, true));
   expect(
     findByTooltip('Show details'),
-    tapPlays ? findsNWidgets(2) : findsNothing,
+    tapPlays && !mornye ? findsNWidgets(2) : findsNothing,
   );
   final pauseIcon = mornye ? CupertinoIcons.pause_fill : Icons.pause;
   final playIcon = mornye ? CupertinoIcons.play_fill : Icons.play_arrow;
@@ -228,8 +324,7 @@ Future<void> _pauseAndResume(
     rowGlyph,
   );
 
-  await tester.ensureVisible(rowButton(1));
-  await tester.tap(rowButton(1));
+  await tapRow(1, 'Play');
   await _settle(tester);
   expect(player._toggles, [true, false]);
   expect(playback._started, ['1']);
@@ -238,8 +333,7 @@ Future<void> _pauseAndResume(
     rowGlyph,
   );
 
-  await tester.ensureVisible(rowButton(2));
-  await tester.tap(rowButton(2));
+  await tapRow(2, 'Play');
   await _settle(tester);
   expect(playback._started, ['1', '2']);
   expect(
@@ -250,7 +344,7 @@ Future<void> _pauseAndResume(
     find.descendant(of: row(2), matching: findAppIcon(pauseIcon)),
     rowGlyph,
   );
-  await tester.tap(rowButton(2));
+  await tapRow(2, 'Pause');
   await _settle(tester);
   expect(player._toggles, [true, false, true]);
   expect(playback._started, ['1', '2']);
@@ -263,7 +357,7 @@ Future<void> _pauseAndResume(
     find.descendant(of: row(1), matching: findAppIcon(pauseIcon)),
     rowGlyph,
   );
-  await tester.tap(rowButton(1));
+  await tapRow(1, 'Pause');
   await _settle(tester);
   expect(player._toggles.last, isTrue);
   expect(playback._started, ['1', '2']);

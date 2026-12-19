@@ -9,6 +9,7 @@ import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/cover_palette.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/services/shell_navigation_service.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/utils/image_cache_utils.dart';
 import 'package:mornye/widgets/album_detail_header.dart';
@@ -22,11 +23,13 @@ class MornyeArtistSurface extends StatefulWidget {
     super.key,
     required this.imageSource,
     required this.child,
+    this.previewSource,
     this.logoSource,
     this.neutralActions = false,
   });
 
   final String? imageSource;
+  final String? previewSource;
   final String? logoSource;
   final Widget child;
 
@@ -232,6 +235,7 @@ class _MornyeArtistSurfaceState extends State<MornyeArtistSurface> {
       );
     }
 
+    final preview = widget.previewSource;
     return Theme(
       data: _outerTheme,
       child: widget.neutralActions
@@ -240,7 +244,11 @@ class _MornyeArtistSurfaceState extends State<MornyeArtistSurface> {
               builder: (context, sourceColor) => buildFromPalette(
                 context,
                 palette: _outerTheme.colorScheme,
-                resolvedSourceColor: sourceColor,
+                resolvedSourceColor:
+                    sourceColor ??
+                    (preview == null
+                        ? null
+                        : CoverPalette.peekSourceColor(preview)),
               ),
             )
           : CoverPaletteBuilder(
@@ -406,7 +414,12 @@ class MornyeArtistHeader extends StatelessWidget {
                   Align(
                     alignment: Alignment.bottomCenter,
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+                      padding: EdgeInsets.fromLTRB(
+                        mornyePageMargin(),
+                        0,
+                        mornyePageMargin(),
+                        32,
+                      ),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [

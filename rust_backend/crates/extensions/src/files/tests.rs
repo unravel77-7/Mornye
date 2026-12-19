@@ -126,7 +126,13 @@ fn exclusive_publication_preserves_racing_output_and_cleans_cancelled_stage() {
     stage.file.write_all(b"complete audio").unwrap();
     stage.publish_new(&|| Ok(())).unwrap();
     assert_eq!(std::fs::read(&path.absolute).unwrap(), b"complete audio");
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    let names: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        // macOS stores the published file's metadata in AppleDouble on exFAT.
+        .filter(|name| !(cfg!(target_os = "macos") && name == "._track.flac"))
+        .collect();
+    assert_eq!(names, ["track.flac"]);
 }
 
 #[test]
@@ -530,4 +536,32 @@ fn windows_native_reads_reject_junctions_and_links_at_every_component() {
         std::fs::read(outside.path().join("secret.wav")).unwrap(),
         b"secret"
     );
+}
+
+#[test]
+fn temporary_grants_never_recreate_a_moved_folder() {
+    use std::io::Read;
+
+    let root = tempfile::tempdir().unwrap();
+    let registry = Arc::new(FileRegistry::default());
+    let moved = root.path().join("Artist - Album");
+    let Err(error) = registry.grant_temporary_directory(&moved) else {
+        panic!("granted a folder that does not exist");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(!moved.exists());
+
+    std::fs::create_dir(&moved).unwrap();
+    std::fs::write(moved.join("song.flac"), b"audio").unwrap();
+    let _grant = registry.grant_temporary_directory(&moved).unwrap();
+    let files = registry.extension(&root.path().join("extension")).unwrap();
+    let mut data = Vec::new();
+    files
+        .resolve(&moved.join("song.flac").to_string_lossy())
+        .unwrap()
+        .open_native_read()
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, b"audio");
 }

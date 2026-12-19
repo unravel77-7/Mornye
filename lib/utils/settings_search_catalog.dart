@@ -287,6 +287,21 @@ class SettingsSearchCatalog {
              keywords: const ['duplicate badge'],
            ),
            SettingsSearchEntry(
+             icon: Icons.account_circle_outlined,
+             title: l10n.libraryArtistPictures,
+             subtitle: l10n.libraryArtistPicturesDescription,
+             keywords: const [
+               'artist',
+               'picture',
+               'photo',
+               'image',
+               'portrait',
+               'avatar',
+               'gambar',
+               'foto',
+             ],
+           ),
+           SettingsSearchEntry(
              icon: Icons.difference_outlined,
              title: l10n.libraryReviewDuplicates,
              subtitle: l10n.libraryReviewDuplicatesSubtitle,
@@ -513,6 +528,12 @@ class SettingsSearchCatalog {
              subtitle: l10n.motionArtworkDescription,
              keywords: const ['canvas', 'video', 'animation'],
            ),
+           SettingsSearchEntry(
+             icon: Icons.folder_outlined,
+             title: l10n.trackArtworkFolder,
+             subtitle: l10n.trackArtworkFolderHint,
+             keywords: const ['custom cover', 'artwork', 'gif', 'webp'],
+           ),
            if (!isDesktopPlatform)
              SettingsSearchEntry(
                icon: Icons.fullscreen,
@@ -683,6 +704,37 @@ class SettingsSearchCatalog {
                ],
              ),
            SettingsSearchEntry(
+             icon: Icons.shuffle,
+             title: l10n.playbackShuffleWhenEmpty,
+             subtitle: l10n.playbackShuffleWhenEmptyDescription,
+             keywords: const [
+               'shuffle',
+               'random',
+               'empty',
+               'queue',
+               'car',
+               'bluetooth',
+               'headphone',
+               'acak',
+             ],
+           ),
+           if (defaultTargetPlatform == TargetPlatform.android)
+             SettingsSearchEntry(
+               icon: Icons.stop_circle_outlined,
+               title: l10n.playbackStopWhenCleared,
+               subtitle: l10n.playbackStopWhenClearedDescription,
+               keywords: const [
+                 'stop',
+                 'close',
+                 'swipe',
+                 'recents',
+                 'background',
+                 'kill',
+                 'exit',
+                 'tutup',
+               ],
+             ),
+           SettingsSearchEntry(
              icon: Icons.linear_scale,
              title: l10n.gaplessPlayback,
              subtitle: l10n.gaplessPlaybackDescription,
@@ -706,6 +758,8 @@ class SettingsSearchCatalog {
                'echo',
                'filter',
                'speed',
+               'album',
+               'straight',
              ],
            ),
            if (androidAudio) ...[
@@ -812,6 +866,19 @@ class SettingsSearchCatalog {
            keywords: const ['tags', 'write metadata'],
          ),
          SettingsSearchEntry(
+           icon: Icons.sell_outlined,
+           title: l10n.downloadMetadataTags,
+           keywords: [
+             l10n.editMetadataFieldComment,
+             l10n.editMetadataFieldGenre,
+             l10n.editMetadataFieldLabel,
+             l10n.editMetadataFieldComposer,
+             l10n.editMetadataFieldCopyright,
+             'isrc',
+             'upc',
+           ],
+         ),
+         SettingsSearchEntry(
            icon: Icons.people_alt_outlined,
            title: l10n.optionsArtistTagMode,
            keywords: const [
@@ -881,6 +948,13 @@ class SettingsSearchCatalog {
            subtitle: l10n.settingsPodcastRemovePlayedSubtitle,
            keywords: const ['podcast', 'storage', 'space', 'clean'],
          ),
+         if (isDesktopPlatform ||
+             defaultTargetPlatform == TargetPlatform.android)
+           SettingsSearchEntry(
+             icon: Icons.folder_outlined,
+             title: l10n.settingsPodcastFolder,
+             keywords: const ['podcast', 'folder', 'location', 'files'],
+           ),
          SettingsSearchEntry(
            icon: Icons.sd_storage_outlined,
            title: l10n.settingsPodcastDownloads,
@@ -898,6 +972,7 @@ class SettingsSearchCatalog {
          {
            l10n.lyricsKeepScreenOn,
            l10n.lyricsLockScreen,
+           l10n.lyricsLockScreenPreference,
            l10n.lyricsLockScreenKeepTitle,
            l10n.lyricsLockScreenNotification,
            l10n.lyricsLockScreenWidget,
@@ -917,6 +992,21 @@ class SettingsSearchCatalog {
                icon: Icons.screen_lock_portrait_outlined,
                title: l10n.lyricsLockScreen,
                keywords: const ['lockscreen', 'notification', 'media controls'],
+             ),
+           if (!isDesktopPlatform)
+             SettingsSearchEntry(
+               icon: Icons.translate_rounded,
+               title: l10n.lyricsLockScreenPreference,
+               subtitle: l10n.lyricsLockScreenPreferenceDescription,
+               keywords: [
+                 l10n.lyricsLockScreen,
+                 l10n.lyricsOriginal,
+                 l10n.lyricsRomanization,
+                 l10n.lyricsAiSectionTranslation,
+                 'lockscreen',
+                 'pronunciation',
+                 'transliteration',
+               ],
              ),
            if (!isDesktopPlatform)
              SettingsSearchEntry(
@@ -980,6 +1070,7 @@ class SettingsSearchCatalog {
                'gemini',
                'claude',
                'openrouter',
+               'aimlapi',
                'ollama',
              ],
            ),
@@ -1371,13 +1462,24 @@ class SettingsSearchCatalog {
            icon: Icons.ios_share,
            title: l10n.backupExportButton,
            subtitle: l10n.backupExportSectionDescription,
-           keywords: const ['create backup', 'save settings'],
+           keywords: const [
+             'create backup',
+             'save settings',
+             'listening history',
+             'recommendations',
+           ],
          ),
          SettingsSearchEntry(
            icon: Icons.settings_backup_restore,
            title: l10n.backupImportButton,
            subtitle: l10n.backupImportSectionDescription,
            keywords: const ['restore backup', 'load settings'],
+         ),
+         SettingsSearchEntry(
+           icon: Icons.schedule,
+           title: l10n.backupAuto,
+           subtitle: l10n.backupAutoDescription,
+           keywords: const ['automatic backup', 'auto backup', 'reinstall'],
          ),
        ],
        logs = [

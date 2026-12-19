@@ -9,6 +9,7 @@ import 'package:mornye/controllers/player_metadata_controller.dart';
 import 'package:mornye/l10n/app_localizations.dart';
 import 'package:mornye/models/equalizer_settings.dart';
 import 'package:mornye/services/audio_route_info.dart';
+import 'package:mornye/services/linux_audio_route.dart';
 import 'package:mornye/services/music_playback_deck.dart';
 import 'package:mornye/services/playback_deck.dart';
 import 'package:mornye/services/playback_equalizer.dart';
@@ -26,6 +27,7 @@ void main() {
     playbackExclusiveStatus.value = ExclusiveOutputStatus.pending;
     playbackExclusiveOutput.value = false;
     playbackOutputVolume.value = 1;
+    playbackSoftwareOutputGain.value = 1;
     playbackEqualizer.value = const EqualizerSettings();
     // A listing cached by an earlier test belongs to its finished fake zone.
     SafSiblings.instance.forget();
@@ -52,6 +54,28 @@ void main() {
     expect(info.spatialAvailable, isFalse);
     expect(info.stream, isNull);
   });
+
+  test(
+    'Linux selects the sink carrying this process and ignores other clients',
+    () {
+      final sinks = [
+        {'index': 2, 'description': 'Speakers'},
+        {'index': 5, 'description': 'Headphones'},
+      ];
+      final inputs = [
+        {
+          'sink': 2,
+          'properties': {'application.process.id': '90'},
+        },
+        {
+          'sink': 5,
+          'properties': {'application.process.id': '40'},
+        },
+      ];
+      expect(linuxPlaybackSink(inputs, sinks, 40), 'Headphones');
+      expect(linuxPlaybackSink(inputs, sinks, 77), isNull);
+    },
+  );
 
   test('exclusive access alone does not verify unchanged samples', () {
     expect(
@@ -190,6 +214,16 @@ void main() {
         expect(find.text('Not verified'), findsNothing);
 
         playbackOutputVolume.value = 1;
+        await tester.pumpAndSettle();
+        expect(find.text('Not verified'), findsOneWidget);
+
+        // Windows: the deck applies the Windows volume in exclusive mode.
+        playbackSoftwareOutputGain.value = 0.5;
+        await tester.pumpAndSettle();
+        expect(find.text('No, audio processing is active'), findsOneWidget);
+        expect(find.text('Not verified'), findsNothing);
+
+        playbackSoftwareOutputGain.value = 1;
         await tester.pumpAndSettle();
         expect(find.text('Not verified'), findsOneWidget);
 
@@ -377,6 +411,11 @@ void main() {
     expect(reads, initialReads + 1);
     expect(find.text('Bluetooth codec format'), findsNothing);
     expect(find.text('Phone speaker · Example phone'), findsOneWidget);
+    bluetooth = true;
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.text('Bluetooth · Example earbuds'), findsOneWidget);
+    expect(find.text('Phone speaker · Example phone'), findsNothing);
   });
 
   testWidgets('Android defaults do not claim DAC resampling', (tester) async {

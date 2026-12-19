@@ -8,6 +8,7 @@ import 'package:mornye/services/platform_bridge.dart';
 import 'package:mornye/providers/extension_provider.dart';
 import 'package:mornye/providers/library_artist_songs_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/routes/mornye_zoom_route.dart';
 import 'package:mornye/screens/artist_screen.dart';
 import 'package:mornye/screens/library_artist_screen.dart';
 import 'package:mornye/services/artist_snapshot_store.dart';
@@ -221,11 +222,9 @@ Future<void> navigateToArtist(
 
   final normalizedArtistId = _normalizeArtistId(artistId);
 
-  if (normalizedArtistId != null &&
-      _canNavigateArtistDirectly(
-        artistId: normalizedArtistId,
-        extensionId: extensionId,
-      )) {
+  // An ID opens directly only with the provider it belongs to. Without one
+  // (the player, the Library), the lookup follows the Metadata Priority.
+  if (normalizedArtistId != null && extensionId != null) {
     _pushArtistScreen(
       context,
       artistId: normalizedArtistId,
@@ -249,9 +248,17 @@ Future<void> navigateToArtist(
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
 
     final artistList = searchResult?.items ?? const <Map<String, dynamic>>[];
+    // The result carrying the known ID wins over a namesake.
     final bestMatch = artistList.isEmpty
         ? null
-        : _pickBestResultByName(artistList, artistName);
+        : artistList
+                  .where(
+                    (item) =>
+                        normalizedArtistId != null &&
+                        item['id']?.toString() == normalizedArtistId,
+                  )
+                  .firstOrNull ??
+              _pickBestResultByName(artistList, artistName);
     final resolvedId = bestMatch?['id'] as String? ?? '';
     if (bestMatch == null || resolvedId.isEmpty) {
       await _openArtistWithoutCatalog(context, artistName, libraryFallback);
@@ -378,20 +385,27 @@ Future<void> navigateToAlbum(
   String? albumId,
   String? artistName,
   String? coverUrl,
+  int? previewCacheWidth,
   String? extensionId,
 }) async {
-  if (albumName.trim().isEmpty) {
+  // A song can supply just the ID. Let the album page resolve its title.
+  final hasAlbumId = albumId != null && !_isUnknownResourceId(albumId);
+  if (!hasAlbumId && albumName.trim().isEmpty) {
     _showUnavailable(context, context.l10n.trackAlbum);
     return;
   }
+  // Taken before the lookup, so an album card still zooms open after it.
+  final card = takeTappedCard();
 
-  if (albumId != null && albumId.isNotEmpty && !_isUnknownResourceId(albumId)) {
+  if (hasAlbumId) {
     _pushAlbumScreen(
       context,
       albumId: albumId,
       albumName: albumName,
       coverUrl: coverUrl,
+      previewCacheWidth: previewCacheWidth,
       extensionId: extensionId,
+      card: card,
     );
     return;
   }
@@ -443,7 +457,11 @@ Future<void> navigateToAlbum(
       albumId: resolvedId,
       albumName: resolvedName,
       coverUrl: resolvedImage ?? coverUrl,
+      previewCacheWidth: resolvedImage == null || resolvedImage == coverUrl
+          ? previewCacheWidth
+          : null,
       extensionId: resolvedProviderId,
+      card: card,
     );
   } catch (e) {
     _log.e('Failed to look up album "$albumName": $e', e);
@@ -457,14 +475,14 @@ Future<void> navigateToAlbum(
 /// they do not include album identity. This keeps collection actions generic:
 /// any metadata extension can supply the missing track fields through search.
 Future<void> navigateToTrackAlbum(BuildContext context, Track track) async {
-  final albumName = track.albumName.trim();
+  final albumName = normalizeOptionalString(track.albumName) ?? '';
   final albumId = track.albumId?.trim();
   final hasAlbumId = albumId != null && !_isUnknownResourceId(albumId);
 
   if (albumName.isNotEmpty || hasAlbumId) {
     await navigateToAlbum(
       context,
-      albumName: albumName.isNotEmpty ? albumName : context.l10n.trackAlbum,
+      albumName: albumName,
       albumId: hasAlbumId ? albumId : null,
       artistName: _preferredAlbumArtist(track),
       coverUrl: _albumCover(track),
@@ -506,7 +524,8 @@ Future<void> navigateToTrackAlbum(BuildContext context, Track track) async {
       searchResult?.providerId,
     );
     final resolvedTrack = Track.fromBackendMap(bestMatch, source: providerId);
-    final resolvedAlbumName = resolvedTrack.albumName.trim();
+    final resolvedAlbumName =
+        normalizeOptionalString(resolvedTrack.albumName) ?? '';
     final resolvedAlbumId = resolvedTrack.albumId?.trim();
     final hasResolvedAlbumId =
         resolvedAlbumId != null && !_isUnknownResourceId(resolvedAlbumId);
@@ -517,9 +536,7 @@ Future<void> navigateToTrackAlbum(BuildContext context, Track track) async {
 
     await navigateToAlbum(
       context,
-      albumName: resolvedAlbumName.isNotEmpty
-          ? resolvedAlbumName
-          : context.l10n.trackAlbum,
+      albumName: resolvedAlbumName,
       albumId: hasResolvedAlbumId ? resolvedAlbumId : null,
       artistName: _preferredAlbumArtist(resolvedTrack),
       coverUrl: resolvedTrack.coverUrl ?? _albumCover(track),
@@ -576,7 +593,9 @@ void _pushAlbumScreen(
   required String albumId,
   required String albumName,
   String? coverUrl,
+  int? previewCacheWidth,
   String? extensionId,
+  TappedCard? card,
 }) {
   final isExtension = extensionId != null;
   final resolvedExtensionId = extensionId;
@@ -589,6 +608,7 @@ void _pushAlbumScreen(
             albumId: albumId,
             albumName: albumName,
             coverUrl: coverUrl,
+            previewCacheWidth: previewCacheWidth,
           )
         : AlbumScreen(
             albumId: albumId,
@@ -598,6 +618,7 @@ void _pushAlbumScreen(
             tracks: const [],
           ),
     page: DetailPage.album(albumId, providerId: extensionId),
+    card: card,
   );
 }
 
@@ -640,11 +661,13 @@ class DetailPage {
 /// Pushes detail pages into the active tab navigator when invoked from a root
 /// modal such as Now Playing. The root modal is dismissed first so the album
 /// is immediately visible instead of being hidden behind it. A [page] that
-/// is already on top is not pushed again.
+/// is already on top is not pushed again. A [card] that was tapped in the
+/// same navigator opens the page with a zoom out of it.
 void pushViaPreferredNavigator(
   BuildContext context,
   WidgetBuilder builder, {
   DetailPage? page,
+  TappedCard? card,
 }) {
   final currentNavigator = Navigator.of(context);
   final rootNavigator = Navigator.of(context, rootNavigator: true);
@@ -652,7 +675,11 @@ void pushViaPreferredNavigator(
 
   void push(NavigatorState navigator) {
     if (page != null && DetailPage._isOnTop(navigator, page)) return;
-    navigator.push(SteadyPageRoute<void>(builder: builder));
+    navigator.push(
+      card == null
+          ? SteadyPageRoute<void>(builder: builder)
+          : cardPageRoute<void>(navigator, builder, card: card),
+    );
   }
 
   final shouldRouteToTabNavigator =
@@ -934,14 +961,6 @@ String? _resolveResultProviderId(
   return fallback != null && fallback.isNotEmpty ? fallback : null;
 }
 
-bool _canNavigateArtistDirectly({
-  required String artistId,
-  required String? extensionId,
-}) {
-  if (extensionId != null) return true;
-  return _spotifyArtistIdPattern.hasMatch(artistId);
-}
-
 /// Selects the result whose name best matches [query] instead of blindly
 /// trusting the provider's first result. This prevents tapping an artist like
 /// "creo" from opening a completely unrelated artist (e.g. "Tyler, the
@@ -1025,8 +1044,6 @@ double _nameMatchScore(String query, String candidate) {
 
   return jaccard > containment ? jaccard : containment;
 }
-
-final RegExp _spotifyArtistIdPattern = RegExp(r'^[A-Za-z0-9]{22}$');
 
 class ClickableAlbumName extends StatelessWidget {
   final String albumName;

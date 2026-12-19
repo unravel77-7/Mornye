@@ -80,8 +80,8 @@ PlayableMedia linkPlayableForUpload(
       : Duration(milliseconds: ref.durationMs!),
 );
 
-/// The uploaded song files in [dir] by [TrackRef.fileId]. Partial uploads
-/// and other files are left out; a missing [dir] has none.
+/// The uploaded song files in [dir] by [TrackRef.fileId], a song before its
+/// copy. Partial uploads and other files are left out; [dir] may be missing.
 Future<Map<String, String>> linkReceivedFiles(String dir) async {
   final files = <String, String>{};
   if (dir.isEmpty) return files;
@@ -92,8 +92,11 @@ Future<Map<String, String>> linkReceivedFiles(String dir) async {
       final dot = name.indexOf('.');
       if (dot < 0) continue;
       final fileId = name.substring(0, dot);
+      final extension = name.substring(dot + 1);
       if (isLinkFileId(fileId) &&
-          linkUploadExtensions.contains(name.substring(dot + 1))) {
+          linkUploadExtensions.contains(extension) &&
+          (extension != linkUploadCopyExtension ||
+              !files.containsKey(fileId))) {
         files[fileId] = entry.path;
       }
     }
@@ -156,6 +159,7 @@ class LinkDesktopOps {
     String Function(String deviceId)? deviceName,
     String Function()? receivedDir,
     Future<Map<String, String>> Function(Set<String> fileIds)? phoneCovers,
+    Future<PlayableMedia?> Function(TrackRef ref)? networkPlayable,
     LinkArrivingFiles? arriving,
     bool Function()? autoplay,
     bool Function()? autoMix,
@@ -172,6 +176,7 @@ class LinkDesktopOps {
        _deviceName = deviceName ?? ((deviceId) => deviceId),
        _receivedDir = receivedDir ?? (() => ''),
        _phoneCovers = phoneCovers,
+       _networkPlayable = networkPlayable,
        _arriving = arriving,
        _autoplay = autoplay,
        _autoMix = autoMix,
@@ -194,6 +199,10 @@ class LinkDesktopOps {
 
   /// The covers paired phones listed for songs they uploaded, by file id.
   final Future<Map<String, String>> Function(Set<String> fileIds)? _phoneCovers;
+
+  /// The scanned network source song a phone's track is, for the songs the
+  /// catalog index leaves out because phones cannot browse them.
+  final Future<PlayableMedia?> Function(TrackRef ref)? _networkPlayable;
 
   /// Streams song files a phone is still sending; without it a song plays
   /// once its upload is whole.
@@ -362,7 +371,8 @@ class LinkDesktopOps {
   /// `handoff/play`: plays the songs of [args] the Library has or a phone
   /// uploaded, from the requested entry (or the next one it has) and
   /// position, and reports the entries it could not find. With `check` it
-  /// only reports them. A `handoffId` names the queue for `handoff/append`.
+  /// only reports them, and as `copies` those it has as a smaller copy. A
+  /// `handoffId` names the queue for `handoff/append`.
   Future<Map<String, dynamic>> playHandoff(Map<String, dynamic> args) async {
     final queue = args['queue'];
     if (queue is! List) throw _invalid('Missing queue');
@@ -393,7 +403,21 @@ class LinkDesktopOps {
       media.add(item);
     }
     if (args['check'] == true) {
-      return {'resolved': media.length, 'missing': missing};
+      // Entries it would play from a smaller copy, which the phone sends
+      // again as the song once copies are off.
+      final received = (await linkReceivedFiles(_receivedDir())).values;
+      final copies = [
+        for (var i = 0; i < resolved.length; i++)
+          if (resolved[i]?.source case final source?
+              when source.endsWith('.$linkUploadCopyExtension') &&
+                  received.contains(source))
+            i,
+      ];
+      return {
+        'resolved': media.length,
+        'missing': missing,
+        if (copies.isNotEmpty) 'copies': copies,
+      };
     }
     String? handoffId;
     if (media.isNotEmpty) {
@@ -495,20 +519,27 @@ class LinkDesktopOps {
                       arriving.containsKey(fileId))
                 fileId,
           });
-    PlayableMedia? resolve(TrackRef? ref) {
+    Future<PlayableMedia?> resolve(TrackRef? ref) async {
       if (ref == null || !ref.kind.isSong) return null;
       final songId = index.songIdForRef(ref);
       final song = songId == null ? null : index.songById(songId);
       if (song != null) {
         return linkPlayableFor(song, cover: index.coverFor(song.id));
       }
-      final path = received[ref.fileId] ?? arriving[ref.fileId];
-      return path == null
-          ? null
-          : linkPlayableForUpload(ref, path, cover: covers[ref.fileId]);
+      // What the phone sends now wins over a copy received before.
+      final path = arriving[ref.fileId] ?? received[ref.fileId];
+      if (path != null) {
+        return linkPlayableForUpload(ref, path, cover: covers[ref.fileId]);
+      }
+      try {
+        return await _networkPlayable?.call(ref);
+      } on Object {
+        // A failed Library lookup leaves the song missing.
+        return null;
+      }
     }
 
-    return [for (final ref in refs) resolve(ref)];
+    return [for (final ref in refs) await resolve(ref)];
   }
 
   Future<Object?> _downloadsOp(LinkRequest request) async {

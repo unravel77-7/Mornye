@@ -32,9 +32,8 @@ PlaybackEngine get playbackEngine {
   };
 }
 
-/// In-app output gain from 0 to 1 for platforms where the app must not change
-/// the system volume (desktop). Every deck multiplies the gain it is given
-/// (normalization, AutoMix fades) by this value. Mobile keeps it at 1.
+/// In-app PCM gain on desktop and when fine player volume is enabled on mobile.
+/// Mixed decks multiply their own gain (normalization and fades) by this value.
 final playbackOutputVolume = ValueNotifier<double>(1);
 
 /// [playbackOutputVolume] as a stream: the current value, then each change.
@@ -139,6 +138,57 @@ final playbackSpatialAudio = ValueNotifier<bool>(true);
 /// Linux: the ALSA device [playbackExclusiveOutput] opens, as an mpv device
 /// name. Empty until one is known; the output stays shared meanwhile.
 final playbackExclusiveDevice = ValueNotifier<String>('');
+
+/// Windows: Windows' id of the default output device, where libmpv and the
+/// Windows Dolby engine play. It changes when, for example, Bluetooth
+/// headphones connect or disconnect. Empty where the platform does not
+/// report it.
+final playbackOutputDevice = ValueNotifier<String>('');
+final playbackOutputDeviceName = ValueNotifier<String>('');
+
+/// Asks the platform for the default output device's id now, as
+/// [playbackOutputDevice] names it; null where it cannot tell. Windows sets
+/// it at startup.
+Future<String?> Function() playbackOutputDeviceQuery = () async => null;
+
+/// The loudness, in LUFS, at which the player will play the song at [path],
+/// where it knows better than the song's ReplayGain tags; null where the
+/// tags decide. Windows sets it for Dolby songs, which its decoders scale to
+/// their own level ([playbackPlayedLoudnessChanges] tells when it changes).
+FutureOr<double?> Function(String path) playbackPlayedLoudness = (_) => null;
+
+/// Tells listeners that [playbackPlayedLoudness] changed for a song, so
+/// normalization applies again.
+class PlayedLoudnessChanges extends ChangeNotifier {
+  /// The song whose loudness changed last; null when it may have changed for
+  /// every song ([changedAll]).
+  String? get path => _path;
+  String? _path;
+
+  void changed(String path) {
+    _path = path;
+    notifyListeners();
+  }
+
+  /// Tells listeners that [playbackPlayedLoudness] may have changed for every
+  /// song, such as when Windows' Dolby loudness changes.
+  void changedAll() {
+    _path = null;
+    notifyListeners();
+  }
+}
+
+final playbackPlayedLoudnessChanges = PlayedLoudnessChanges();
+
+/// Windows: the default output's volume as a gain, 0 when muted or at 0 %.
+/// Exclusive mode bypasses Windows' mixer, and on some devices, such as
+/// laptop speakers that report a hardware volume, the volume with it, so a
+/// deck that holds the device exclusively applies it itself: all of its
+/// level in decibels where the device reports a software volume, half where
+/// it reports a hardware volume it may apply as well. Null when Windows
+/// cannot read the current endpoint's volume, so its mixer handles it.
+/// Other platforms use unity gain.
+final playbackSoftwareOutputGain = ValueNotifier<double?>(1);
 
 /// Whether [playbackExclusiveOutput] took the device for the current track.
 enum ExclusiveOutputStatus {

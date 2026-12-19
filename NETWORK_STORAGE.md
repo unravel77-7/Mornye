@@ -108,6 +108,17 @@ cover caches. Playback and Lyrics share in-flight reads and cache results for
 five minutes. Large HTTP files require server byte-range support; a tag read
 failure leaves playback available with filename/folder artwork fallbacks.
 
+Playback uses its own SMB session or up to two WebDAV connections per server
+account. Scans and analysis cannot use those connections or evict playback
+URLs. Analysis and metadata edits stream the original file directly to a
+temporary file, skipping the playback proxy.
+
+Background SMB reads keep up to three logons. One serves folder listings and
+file details, and two more open after it succeeds for parallel file reads. If
+the NAS reports that it is busy when opening a second session, playback and
+background work share the available session until it closes. Long transfers
+start with 64 KiB and adjust the read size up to 1 MiB as the server responds.
+
 Library songs can be saved for offline playback from their song menu, selection
 toolbar, album, playlist or folder. This copies the original audio file into the
 device's normal download folder, preserving the relative server folder and file
@@ -122,10 +133,12 @@ the network destination for new provider downloads or synchronize later edits.
 
 Remote metadata editing, AutoMix and direct USB/DAP bit-perfect output are not
 part of this browser.
-Normal playback uses the platform audio decoder, so codec support follows the
-device. On iOS and macOS, formats AVPlayer cannot open (APE, WavPack, DSD and
-others) are converted with FFmpeg to a temporary lossless copy first; a song
-that still cannot play is named in a notice and skipped.
+For ALAC playback, the Android player can use its bundled FFmpeg decoder
+when the device lacks one. Windows and Linux play ALAC through libmpv.
+On iOS and macOS, AVPlayer opens ALAC directly. If it cannot open a song,
+Mornye can retry from a temporary FLAC copy. Formats such as APE, WavPack
+and DSD use a playback copy up front. A song that still cannot play is
+named in a notice and skipped.
 
 Songs already in the local Library can be uploaded to a writable SMB or WebDAV
 connection from the track menu, the Library selection and album headers. Files

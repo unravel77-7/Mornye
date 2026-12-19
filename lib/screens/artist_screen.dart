@@ -19,6 +19,7 @@ import 'package:mornye/theme/cover_palette.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 import 'package:intl/intl.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/track.dart';
@@ -26,6 +27,7 @@ import 'package:mornye/models/artist_concert.dart';
 import 'package:mornye/widgets/artist_concerts_button.dart';
 import 'package:mornye/widgets/artist_featured_album_card.dart';
 import 'package:mornye/providers/extension_provider.dart';
+import 'package:mornye/routes/mornye_zoom_route.dart';
 import 'package:mornye/providers/track_provider.dart';
 import 'package:mornye/providers/settings_provider.dart';
 import 'package:mornye/providers/download_queue_provider.dart';
@@ -528,7 +530,7 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
 
   /// Opens a saved page's album from this device when it is there, since
   /// the provider cannot be reached.
-  Future<bool> _openLibraryAlbum(ArtistAlbum album) async {
+  Future<bool> _openLibraryAlbum(ArtistAlbum album, TappedCard card) async {
     try {
       for (final artist in {widget.artistName, album.artists}) {
         final downloaded = await HistoryDatabase.instance.getAlbumTracks(
@@ -537,13 +539,14 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
         );
         if (!mounted) return true;
         if (downloaded.isNotEmpty) {
-          await pushPage<void>(
+          await pushCardPage<void>(
             context,
             (_) => DownloadedAlbumScreen(
               albumName: album.name,
               artistName: artist,
               coverUrl: album.coverUrl,
             ),
+            card: card,
           );
           return true;
         }
@@ -553,13 +556,14 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen>
         );
         if (!mounted) return true;
         if (local.isNotEmpty) {
-          await pushPage<void>(
+          await pushCardPage<void>(
             context,
             (_) => LocalAlbumScreen(
               albumName: album.name,
               artistName: artist,
               tracks: local.map(LocalLibraryItem.fromJson).toList(),
             ),
+            card: card,
           );
           return true;
         }

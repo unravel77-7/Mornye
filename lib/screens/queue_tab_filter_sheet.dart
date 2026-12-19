@@ -12,27 +12,68 @@ extension _QueueTabFilterSheet on _QueueTabState {
       context,
       builder: (context, scrollController) => StatefulBuilder(
         builder: (context, setSheetState) {
+          final canReset =
+              tempSource != null ||
+              tempQuality != null ||
+              tempFormat != null ||
+              tempMetadata != null ||
+              tempSortMode != 'latest';
+          void reset() => setSheetState(() {
+            tempSource = null;
+            tempQuality = null;
+            tempFormat = null;
+            tempMetadata = null;
+            tempSortMode = 'latest';
+          });
+          void apply() {
+            ref.read(librarySourceProvider.notifier).choose(tempSource);
+            _setState(() {
+              _filterQuality = tempQuality;
+              _filterFormat = tempFormat;
+              _filterMetadata = tempMetadata;
+              _resetLibraryPaging();
+            });
+            if (tempSortMode != _sortMode) {
+              ref
+                  .read(settingsProvider.notifier)
+                  .setHistorySortMode(tempSortMode);
+            }
+            Navigator.pop(context);
+            if (widget.librarySection == null &&
+                isAlbumCompletenessFilter(tempMetadata)) {
+              _animateToFilterPage(_filterModes.indexOf('albums'));
+            }
+          }
+
+          if (context.isMornye && isDesktopPlatform) {
+            return AppBottomSheet(
+              title: context.l10n.libraryFilterTitle,
+              child: _desktopFilterForm(
+                context,
+                scrollController: scrollController,
+                source: tempSource,
+                quality: tempQuality,
+                format: tempFormat,
+                metadata: tempMetadata,
+                sortMode: tempSortMode,
+                onSource: (value) => setSheetState(() => tempSource = value),
+                onQuality: (value) => setSheetState(() => tempQuality = value),
+                onFormat: (value) => setSheetState(() => tempFormat = value),
+                onMetadata: (value) =>
+                    setSheetState(() => tempMetadata = value),
+                onSortMode: (value) =>
+                    setSheetState(() => tempSortMode = value),
+                onReset: canReset ? reset : null,
+                onApply: apply,
+              ),
+            );
+          }
           return AppBottomSheet(
             title: context.l10n.libraryFilterTitle,
             titleTrailing: ExpressiveButton(
               text: true,
               // Greyed while there is nothing to reset.
-              onPressed:
-                  tempSource == null &&
-                      tempQuality == null &&
-                      tempFormat == null &&
-                      tempMetadata == null &&
-                      tempSortMode == 'latest'
-                  ? null
-                  : () {
-                      setSheetState(() {
-                        tempSource = null;
-                        tempQuality = null;
-                        tempFormat = null;
-                        tempMetadata = null;
-                        tempSortMode = 'latest';
-                      });
-                    },
+              onPressed: canReset ? reset : null,
               child: Text(context.l10n.libraryFilterReset),
             ),
             child: SingleChildScrollView(
@@ -59,17 +100,18 @@ extension _QueueTabFilterSheet on _QueueTabState {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      for (final (value, label) in <(String?, String)>[
-                        (null, context.l10n.libraryFilterAll),
-                        ('downloaded', context.l10n.libraryFilterDownloaded),
-                        ('local', context.l10n.libraryFilterLocal),
-                        ('on-device', offlineDeviceFilterLabel(context)),
-                      ])
+                      for (final option in _filterSourceOptions(context))
                         AppChoiceChip(
-                          label: Text(label),
-                          selected: tempSource == value,
-                          onSelected: (_) =>
-                              setSheetState(() => tempSource = value),
+                          label: Text(
+                            librarySourceOptionText(context.l10n, option),
+                          ),
+                          selected: tempSource == option.value,
+                          // A folder that is away has no songs to show.
+                          onSelected: option.available
+                              ? (_) => setSheetState(
+                                  () => tempSource = option.value,
+                                )
+                              : null,
                         ),
                     ],
                   ),
@@ -86,12 +128,9 @@ extension _QueueTabFilterSheet on _QueueTabState {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      for (final (value, label) in <(String?, String)>[
-                        (null, context.l10n.libraryFilterAll),
-                        ('hires', context.l10n.libraryFilterQualityHiRes),
-                        ('cd', context.l10n.libraryFilterQualityCD),
-                        ('lossy', context.l10n.libraryFilterQualityLossy),
-                      ])
+                      for (final (value, label) in _filterQualityOptions(
+                        context,
+                      ))
                         AppChoiceChip(
                           label: Text(label),
                           selected: tempQuality == value,
@@ -121,11 +160,7 @@ extension _QueueTabFilterSheet on _QueueTabState {
                       ),
                       for (final format in libraryFormatFilterAliases.keys)
                         AppChoiceChip(
-                          label: Text(switch (format) {
-                            'm4a' => 'M4A / MP4',
-                            'wv' => 'WavPack',
-                            _ => format.toUpperCase(),
-                          }),
+                          label: Text(_filterFormatLabel(format)),
                           selected: tempFormat == format,
                           onSelected: (_) =>
                               setSheetState(() => tempFormat = format),
@@ -145,73 +180,9 @@ extension _QueueTabFilterSheet on _QueueTabState {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      for (final (value, label) in <(String?, String)>[
-                        (null, context.l10n.libraryFilterAll),
-                        (
-                          'complete',
-                          context.l10n.libraryFilterMetadataComplete,
-                        ),
-                        (
-                          'missing-any',
-                          context.l10n.libraryFilterMetadataMissingAny,
-                        ),
-                        (
-                          'missing-year',
-                          context.l10n.libraryFilterMetadataMissingYear,
-                        ),
-                        (
-                          'missing-genre',
-                          context.l10n.libraryFilterMetadataMissingGenre,
-                        ),
-                        (
-                          'missing-album-artist',
-                          context.l10n.libraryFilterMetadataMissingAlbumArtist,
-                        ),
-                        (
-                          'missing-track-number',
-                          context.l10n.libraryFilterMetadataMissingTrackNumber,
-                        ),
-                        (
-                          'missing-disc-number',
-                          context.l10n.libraryFilterMetadataMissingDiscNumber,
-                        ),
-                        (
-                          'missing-artist',
-                          context.l10n.libraryFilterMetadataMissingArtist,
-                        ),
-                        (
-                          'incorrect-isrc-format',
-                          context.l10n.libraryFilterMetadataIncorrectIsrcFormat,
-                        ),
-                        (
-                          'missing-isrc',
-                          context.l10n.libraryFilterMetadataMissingIsrc,
-                        ),
-                        (
-                          'missing-label',
-                          context.l10n.libraryFilterMetadataMissingLabel,
-                        ),
-                        (
-                          'missing-lyrics',
-                          context.l10n.libraryFilterMetadataMissingLyrics,
-                        ),
-                        (
-                          'has-replaygain',
-                          context.l10n.libraryFilterMetadataHasReplayGain,
-                        ),
-                        (
-                          'missing-replaygain',
-                          context.l10n.libraryFilterMetadataMissingReplayGain,
-                        ),
-                        (
-                          incompleteAlbumFilter,
-                          context.l10n.libraryFilterIncompleteAlbums,
-                        ),
-                        (
-                          unknownAlbumCompletenessFilter,
-                          context.l10n.libraryAlbumCompletenessUnknown,
-                        ),
-                      ])
+                      for (final (value, label) in _filterMetadataOptions(
+                        context,
+                      ))
                         AppChoiceChip(
                           label: Text(label),
                           selected: tempMetadata == value,
@@ -248,25 +219,7 @@ extension _QueueTabFilterSheet on _QueueTabState {
                     width: double.infinity,
                     child: AppDialogAction(
                       filled: true,
-                      onPressed: () {
-                        _setState(() {
-                          _filterSource = tempSource;
-                          _filterQuality = tempQuality;
-                          _filterFormat = tempFormat;
-                          _filterMetadata = tempMetadata;
-                          _resetLibraryPaging();
-                        });
-                        if (tempSortMode != _sortMode) {
-                          ref
-                              .read(settingsProvider.notifier)
-                              .setHistorySortMode(tempSortMode);
-                        }
-                        Navigator.pop(context);
-                        if (widget.librarySection == null &&
-                            isAlbumCompletenessFilter(tempMetadata)) {
-                          _animateToFilterPage(_filterModes.indexOf('albums'));
-                        }
-                      },
+                      onPressed: apply,
                       child: Text(context.l10n.libraryFilterApply),
                     ),
                   ),
@@ -276,6 +229,181 @@ extension _QueueTabFilterSheet on _QueueTabState {
           );
         },
       ),
+    );
+  }
+
+  List<LibrarySourceOption> _filterSourceOptions(BuildContext context) =>
+      readLibrarySourceOptions(context, ref);
+
+  List<(String?, String)> _filterQualityOptions(BuildContext context) => [
+    (null, context.l10n.libraryFilterAll),
+    ('hires', context.l10n.libraryFilterQualityHiRes),
+    ('cd', context.l10n.libraryFilterQualityCD),
+    ('lossy', context.l10n.libraryFilterQualityLossy),
+  ];
+
+  String _filterFormatLabel(String format) => switch (format) {
+    'm4a' => 'M4A / MP4',
+    'wv' => 'WavPack',
+    _ => format.toUpperCase(),
+  };
+
+  List<(String?, String)> _filterMetadataOptions(BuildContext context) {
+    final l10n = context.l10n;
+    return [
+      (null, l10n.libraryFilterAll),
+      ('complete', l10n.libraryFilterMetadataComplete),
+      ('missing-any', l10n.libraryFilterMetadataMissingAny),
+      ('missing-year', l10n.libraryFilterMetadataMissingYear),
+      ('missing-genre', l10n.libraryFilterMetadataMissingGenre),
+      ('missing-album-artist', l10n.libraryFilterMetadataMissingAlbumArtist),
+      ('missing-track-number', l10n.libraryFilterMetadataMissingTrackNumber),
+      ('missing-disc-number', l10n.libraryFilterMetadataMissingDiscNumber),
+      ('missing-artist', l10n.libraryFilterMetadataMissingArtist),
+      ('incorrect-isrc-format', l10n.libraryFilterMetadataIncorrectIsrcFormat),
+      ('missing-isrc', l10n.libraryFilterMetadataMissingIsrc),
+      ('missing-label', l10n.libraryFilterMetadataMissingLabel),
+      ('missing-lyrics', l10n.libraryFilterMetadataMissingLyrics),
+      ('has-replaygain', l10n.libraryFilterMetadataHasReplayGain),
+      ('missing-replaygain', l10n.libraryFilterMetadataMissingReplayGain),
+      (incompleteAlbumFilter, l10n.libraryFilterIncompleteAlbums),
+      (unknownAlbumCompletenessFilter, l10n.libraryAlbumCompletenessUnknown),
+    ];
+  }
+
+  /// The filters as a form on a computer: right-aligned 12 pt labels with a
+  /// pop-up each, as the Convert panel, and Reset, Cancel and Apply below.
+  Widget _desktopFilterForm(
+    BuildContext context, {
+    required ScrollController scrollController,
+    required String? source,
+    required String? quality,
+    required String? format,
+    required String? metadata,
+    required String sortMode,
+    required ValueChanged<String?> onSource,
+    required ValueChanged<String?> onQuality,
+    required ValueChanged<String?> onFormat,
+    required ValueChanged<String?> onMetadata,
+    required ValueChanged<String> onSortMode,
+    required VoidCallback? onReset,
+    required VoidCallback onApply,
+  }) {
+    final l10n = context.l10n;
+    final note = desktopInfoNoteStyle(context);
+    final sources = _filterSourceOptions(context);
+    Widget popUp<T>(
+      String label,
+      List<(T, String)> options,
+      T selected,
+      ValueChanged<T> onSelect,
+    ) => Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          SizedBox(
+            width: desktopInfoLabelWidth,
+            child: Text(label, textAlign: TextAlign.end, style: note),
+          ),
+          const SizedBox(width: desktopInfoLabelGap),
+          Flexible(
+            child: SettingsFormPopUp(
+              labels: [for (final (_, text) in options) text],
+              selectedIndex: options
+                  .indexWhere((option) => option.$1 == selected)
+                  .clamp(0, options.length - 1),
+              semanticLabel: label,
+              onChanged: (index) => onSelect(options[index].$1),
+            ),
+          ),
+        ],
+      ),
+    );
+    final edge = context.tokens.gapXl;
+    return Column(
+      key: const ValueKey('library-filter-desktop'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Flexible(
+          child: SingleChildScrollView(
+            controller: scrollController,
+            padding: EdgeInsets.fromLTRB(edge, 8, edge, 0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                popUp(
+                  l10n.libraryFilterSource,
+                  [
+                    for (final option in sources)
+                      (option.value, librarySourceOptionText(l10n, option)),
+                  ],
+                  source,
+                  // A folder that is away has no songs to show.
+                  (value) {
+                    if (sources.any((o) => o.value == value && o.available)) {
+                      onSource(value);
+                    }
+                  },
+                ),
+                popUp(
+                  l10n.libraryFilterQuality,
+                  _filterQualityOptions(context),
+                  quality,
+                  onQuality,
+                ),
+                popUp(
+                  l10n.libraryFilterFormat,
+                  [
+                    (null, l10n.libraryFilterAll),
+                    for (final value in libraryFormatFilterAliases.keys)
+                      (value, _filterFormatLabel(value)),
+                  ],
+                  format,
+                  onFormat,
+                ),
+                popUp(
+                  l10n.libraryFilterMetadata,
+                  _filterMetadataOptions(context),
+                  metadata,
+                  onMetadata,
+                ),
+                popUp(
+                  l10n.libraryFilterSort,
+                  [
+                    for (final mode in _availableLibrarySortModes)
+                      (mode, _sortLabel(context, mode)),
+                  ],
+                  sortMode,
+                  onSortMode,
+                ),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: edge),
+          child: DesktopSheetButtons(
+            children: [
+              DesktopPushButton(
+                label: l10n.libraryFilterReset,
+                onPressed: onReset,
+              ),
+              const Spacer(),
+              DesktopPushButton(
+                label: l10n.dialogCancel,
+                onPressed: () => Navigator.pop(context),
+              ),
+              DesktopPushButton(
+                label: l10n.libraryFilterApply,
+                onPressed: onApply,
+                accent: true,
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

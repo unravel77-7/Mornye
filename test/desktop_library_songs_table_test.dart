@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
+import 'package:mornye/controllers/queue_library_pager.dart';
 import 'package:mornye/l10n/l10n.dart';
 import 'package:mornye/models/download_item.dart';
 import 'package:mornye/models/settings.dart';
@@ -25,14 +26,18 @@ import 'package:mornye/services/playable_media.dart';
 import 'package:mornye/theme/app_theme.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/app_choice_chip.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
 import 'package:mornye/widgets/app_search_field.dart';
 import 'package:mornye/widgets/desktop/compact_menu.dart' show CompactMenu;
+import 'package:mornye/widgets/desktop/desktop_push_button.dart';
 import 'package:mornye/widgets/desktop/desktop_selection.dart';
 import 'package:mornye/widgets/desktop/desktop_table_columns.dart';
 import 'package:mornye/widgets/desktop/track_table.dart';
 import 'package:mornye/widgets/library_track_selection_bar.dart';
 import 'package:mornye/widgets/mornye_context_menu.dart';
+import 'package:mornye/widgets/settings_form_choice.dart'
+    show SettingsFormPopUp;
 import 'package:mornye/widgets/song_row_tap.dart';
 import 'package:mornye/widgets/track_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,10 +47,11 @@ import 'support/app_icon_finder.dart';
 import 'support/tooltip_finder.dart';
 
 class _Settings extends SettingsNotifier {
-  _Settings(this.viewMode, {this.filterMode = 'all'});
+  _Settings(this.viewMode, {this.filterMode = 'all', this.songsTable = true});
 
   final String viewMode;
   final String filterMode;
+  final bool songsTable;
 
   // The Rewind banner animates for as long as it is shown; keep it off so
   // the page settles.
@@ -55,6 +61,7 @@ class _Settings extends SettingsNotifier {
     historyFilterMode: filterMode,
     historyViewMode: viewMode,
     listeningStatisticsEnabled: false,
+    desktopSongsTable: songsTable,
   );
 }
 
@@ -90,6 +97,10 @@ class _Collections extends LibraryCollectionsNotifier {
   final bool withPlaylistTracks;
   final Set<String> lovedKeys;
 
+  void replaceLovedKeys(Set<String> keys) {
+    state = state.copyWith(lovedKeys: keys);
+  }
+
   @override
   LibraryCollectionsState build() => LibraryCollectionsState(
     isLoaded: true,
@@ -107,6 +118,17 @@ class _Collections extends LibraryCollectionsNotifier {
         ),
     ],
   );
+}
+
+final class _PageObserver extends ProviderObserver {
+  final requests = <QueueLibraryPageKey>[];
+
+  @override
+  void didAddProvider(ProviderObserverContext context, Object? value) {
+    if (context.provider.argument case final QueueLibraryPageKey request) {
+      requests.add(request);
+    }
+  }
 }
 
 class _Queue extends DownloadQueueNotifier {
@@ -223,6 +245,7 @@ void main() {
     String filterMode = 'all',
     bool withPlaylistTracks = false,
     bool root = false,
+    bool songsTable = true,
     PlaybackController? playback,
     MusicPlayerController? player,
     MediaItem? currentItem,
@@ -230,6 +253,7 @@ void main() {
     bool loading = false,
     bool? tapPlays,
     Set<String> lovedKeys = const {},
+    _PageObserver? pageObserver,
   }) async {
     debugDesktopPlatformOverride = desktop;
     tester.view.physicalSize = desktop
@@ -254,9 +278,14 @@ void main() {
     ]);
     await tester.pumpWidget(
       ProviderScope(
+        observers: [?pageObserver],
         overrides: [
           settingsProvider.overrideWith(
-            () => _Settings(viewMode, filterMode: filterMode),
+            () => _Settings(
+              viewMode,
+              filterMode: filterMode,
+              songsTable: songsTable,
+            ),
           ),
           downloadHistoryProvider.overrideWith(_History.new),
           localLibraryProvider.overrideWith(_Local.new),
@@ -301,6 +330,71 @@ void main() {
   }
 
   for (final mornye in [false, true]) {
+    testWidgets('Songs widths survive a narrow pane (mornye: $mornye)', (
+      tester,
+    ) async {
+      final widths = mornye ? desktopSongsWidths : desktopSongsListWidths;
+      addTearDown(() => widths.value = const {});
+      widths.value = {'title': 500, 'artist': 260};
+      await pumpLibrary(tester, desktop: true, mornye: mornye);
+      final edge = find.byKey(const ValueKey('resize-title'));
+      final before = tester.getCenter(edge);
+      tester.view.physicalSize = const Size(390, 900);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(tester.getCenter(edge).dx, lessThan(before.dx));
+      tester.view.physicalSize = const Size(1280, 900);
+      await _settle(tester);
+      expect(tester.getCenter(edge), before);
+      expect(widths.value, {'title': 500, 'artist': 260});
+    });
+
+    testWidgets('Songs divider resizes and restores (mornye: $mornye)', (
+      tester,
+    ) async {
+      final widths = mornye ? desktopSongsWidths : desktopSongsListWidths;
+      addTearDown(() => widths.value = const {});
+      await pumpLibrary(tester, desktop: true, mornye: mornye);
+      final edge = find.byKey(const ValueKey('resize-title'));
+      final initial = tester.getCenter(edge);
+      final album = tester.getTopLeft(find.text('Album 0')).dx;
+      final drag = await tester.startGesture(
+        initial,
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveBy(const Offset(40, 0));
+      await tester.pump();
+      expect(tester.getCenter(edge).dx, closeTo(initial.dx + 40, 0.01));
+      expect(
+        tester.getTopLeft(find.text('Album 0')).dx,
+        closeTo(album + 40, 0.01),
+      );
+      await drag.up();
+      await _settle(tester);
+      final prefs = await SharedPreferences.getInstance();
+      expect(loadBootstrapSettings(prefs).historySortMode, 'latest');
+      widths.value = const {};
+      await tester.pump();
+      expect(tester.getCenter(edge), initial);
+      restoreDesktopSongsColumns(prefs);
+      await tester.pump();
+      expect(tester.getCenter(edge).dx, closeTo(initial.dx + 40, 0.01));
+
+      // The divider handles a double click without sorting the title.
+      for (var n = 0; n < 2; n++) {
+        final click = await tester.startGesture(
+          tester.getCenter(edge),
+          kind: PointerDeviceKind.mouse,
+        );
+        await click.up();
+        await tester.pump(const Duration(milliseconds: 80));
+      }
+      await _settle(tester);
+      expect(tester.getCenter(edge).dx, lessThan(initial.dx));
+      expect(loadBootstrapSettings(prefs).historySortMode, 'latest');
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('desktop Songs list is the songs table (mornye: $mornye)', (
       tester,
     ) async {
@@ -759,6 +853,44 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('the filters are a form of pop-ups with capsule buttons', (
+      tester,
+    ) async {
+      await pumpLibrary(tester, desktop: true, mornye: true);
+      final l10n = AppLocalizations.of(tester.element(find.byType(QueueTab)));
+      await click(tester, findByTooltip(l10n.libraryFilterTitle));
+      expect(
+        find.byKey(const ValueKey('library-filter-desktop')),
+        findsOneWidget,
+      );
+      // One pop-up per group in place of rows of chips.
+      expect(find.byType(SettingsFormPopUp), findsNWidgets(5));
+      expect(find.byType(AppChoiceChip), findsNothing);
+      final buttons = find.byType(DesktopPushButton);
+      expect(buttons, findsNWidgets(3));
+      // Nothing to reset yet; Apply is the accent capsule at the end.
+      expect(tester.widget<DesktopPushButton>(buttons.first).onPressed, isNull);
+      expect(tester.widget<DesktopPushButton>(buttons.last).accent, isTrue);
+      expect(tester.getSize(buttons.last).height, 28);
+      await click(tester, find.text(l10n.dialogCancel));
+      expect(find.text(l10n.libraryFilterApply), findsNothing);
+    });
+
+    testWidgets('Material on a computer keeps the filter chips', (
+      tester,
+    ) async {
+      await pumpLibrary(tester, desktop: true);
+      final l10n = AppLocalizations.of(tester.element(find.byType(QueueTab)));
+      await tester.tap(find.text(l10n.libraryFilterTitle).hitTestable());
+      await _settle(tester);
+      expect(find.byType(AppChoiceChip), findsWidgets);
+      expect(find.byType(SettingsFormPopUp), findsNothing);
+      expect(
+        find.byKey(const ValueKey('library-filter-desktop')),
+        findsNothing,
+      );
+    });
+
     testWidgets('a click marks a row, a double click or Enter plays', (
       tester,
     ) async {
@@ -839,6 +971,80 @@ void main() {
       expect(fillColor(tester, 'Bravo'), albumRowSelectionColor(scheme));
     });
 
+    for (final (column, label) in [
+      (TrackTableColumn.duration, 'Time'),
+      (TrackTableColumn.genre, 'Genre'),
+      (TrackTableColumn.favorite, 'Favorite'),
+      (TrackTableColumn.quality, 'Quality'),
+    ]) {
+      testWidgets('Songs header sorts by $label', (tester) async {
+        await pumpLibrary(tester, desktop: true, mornye: true);
+        final header = column == TrackTableColumn.favorite
+            ? findAppIcon(Icons.star_border)
+            : find.text(label);
+        await click(tester, header);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          loadBootstrapSettings(prefs).historySortMode,
+          '${column.name}-asc',
+        );
+      });
+    }
+
+    testWidgets('Songs header refreshes favorite order when a star changes', (
+      tester,
+    ) async {
+      final observer = _PageObserver();
+      await pumpLibrary(
+        tester,
+        desktop: true,
+        mornye: true,
+        pageObserver: observer,
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(QueueTab)),
+      );
+      await click(tester, findAppIcon(Icons.star_border));
+      final before = observer.requests.last.pageScope;
+      expect(container.read(libraryFavoriteSortKeysProvider), '[]');
+      final collections =
+          container.read(libraryCollectionsProvider.notifier) as _Collections;
+      collections.replaceLovedKeys({'example-provider:song-0'});
+      await _settle(tester);
+      expect(
+        container.read(libraryFavoriteSortKeysProvider),
+        '["example-provider:song-0"]',
+      );
+      expect(observer.requests.last.offset, 0);
+      expect(observer.requests.last.pageScope, isNot(before));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Songs column widths fit visible columns and reset', (
+      tester,
+    ) async {
+      addTearDown(() {
+        desktopSongsWidths.value = const {};
+        desktopSongsHiddenColumns.value = const {};
+      });
+      desktopSongsHiddenColumns.value = {'genre'};
+      desktopSongsWidths.value = {'genre': 123};
+      await pumpLibrary(tester, desktop: true, mornye: true);
+      await _rightClick(tester, find.text('Title'));
+      await tester.tap(find.text('Auto-fit All Columns'));
+      await _settle(tester);
+      expect(desktopSongsWidths.value['genre'], 123);
+      expect(desktopSongsWidths.value['title'], lessThan(200));
+      expect(desktopSongsWidths.value['album'], isPositive);
+      await _rightClick(tester, find.text('Title'));
+      await tester.tap(find.text('Reset Column Widths'));
+      await _settle(tester);
+      expect(desktopSongsWidths.value, isEmpty);
+      expect(desktopSongsHiddenColumns.value, {'genre'});
+      expect(tester.getTopRight(find.text('Time')).dx, 25 + 200 + 59 - 6);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('a right-click on the header shows or hides a column', (
       tester,
     ) async {
@@ -917,6 +1123,25 @@ void main() {
         tester.widget<AppSearchField>(find.byType(AppSearchField)).compact,
         isFalse,
       );
+    });
+
+    testWidgets('turned off in Appearance, Songs is the earlier list', (
+      tester,
+    ) async {
+      await pumpLibrary(tester, desktop: true, mornye: true, songsTable: false);
+      final table = tester.widget<SliverTrackTable>(
+        find.byType(SliverTrackTable),
+      );
+      expect(table.libraryLayout, isFalse);
+      expect(table.columns, [
+        TrackTableColumn.title,
+        TrackTableColumn.artist,
+        TrackTableColumn.album,
+        TrackTableColumn.quality,
+        TrackTableColumn.duration,
+      ]);
+      expect(find.byType(SliverTrackTableFill), findsNothing);
+      expect(find.text('Alpha'), findsOneWidget);
     });
   });
 

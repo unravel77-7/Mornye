@@ -12,6 +12,7 @@ class _Dav {
   final files = <String, List<int>>{};
   final folders = <String>{'/music/'};
   final methods = <String>[];
+  final destinations = <String>[];
   bool rejectWrites = false;
   bool loseMoveResponse = false;
   int puts = 0;
@@ -52,6 +53,10 @@ class _Dav {
         case 'MKCOL':
           r.response.statusCode = folders.add(path) ? 201 : 405;
         case 'PUT':
+          if (path.endsWith('.part')) {
+            r.response.statusCode = 400;
+            break;
+          }
           if (rejectWrites) {
             r.response.statusCode = 403;
             break;
@@ -65,9 +70,9 @@ class _Dav {
           }
           r.response.statusCode = 201;
         case 'MOVE':
-          final target = Uri.decodeComponent(
-            Uri.parse(r.headers.value('destination')!).path,
-          );
+          final destination = r.headers.value('destination')!;
+          destinations.add(destination);
+          final target = Uri.decodeComponent(Uri.parse(destination).path);
           expect(r.headers.value('overwrite'), 'F');
           if (files.containsKey(target)) {
             r.response.statusCode = 412;
@@ -258,12 +263,34 @@ void main() {
         utf8.decode(dav.files['/music/Artist/Album/Song #1.lrc']!),
         '[00:01.00]Lyrics',
       );
-      expect(dav.files.keys.any((p) => p.endsWith('.part')), false);
+      expect(dav.files.keys.any((p) => p.endsWith('.mornye-tmp')), false);
       expect(await file.exists(), true);
       await staging.discard('item');
       expect(await file.exists(), false);
     },
   );
+
+  test('WebDAV MOVE encodes each Destination segment once for IIS', () async {
+    const album = "DJ's, Café & Co";
+    const name = "Wasg'ood, Ariis (100% + #1).flac";
+    final source = await storage.prepareUpload(folder, album, name);
+    final audio = await File('${temp.path}/audio.flac').writeAsBytes([1, 2]);
+    await storage.publishUpload(
+      source,
+      audio,
+      'item',
+      checkpoint: () {},
+      progress: (_, _) {},
+    );
+    expect(
+      dav.destinations.single,
+      'http://127.0.0.1:${dav.server.port}/music/'
+      'DJ%27s%2C%20Caf%C3%A9%20%26%20Co/'
+      'Wasg%27ood%2C%20Ariis%20%28100%25%20%2B%20%231%29.flac',
+    );
+    expect(dav.files.keys, ['/music/$album/$name']);
+    expect(dav.files.values.single, [1, 2]);
+  });
 
   test(
     'existing name gets a suffix and existing bytes are unchanged',
@@ -302,6 +329,7 @@ void main() {
         'Song #1.flac',
       );
       expect(target, 'network://nas/Artist/Album/Song%20%231.flac');
+      expect(dav.methods.where((method) => method == 'PROPFIND'), hasLength(3));
       expect(
         dav.folders,
         containsAll(['/music/Artist/', '/music/Artist/Album/']),
@@ -320,6 +348,13 @@ void main() {
       );
     },
   );
+
+  test('preparing a name in the destination folder lists it once', () async {
+    dav.files['/music/song.FLAC'] = [9];
+    final target = await storage.prepareUpload(folder, '', 'Song.flac');
+    expect(Uri.parse(target).pathSegments.last, 'Song (2).flac');
+    expect(dav.methods.where((method) => method == 'PROPFIND'), hasLength(1));
+  });
 
   test('an existing lyrics sidecar also reserves its audio name', () async {
     dav.files['/music/Song #1.lrc'] = utf8.encode('Older lyrics');

@@ -17,6 +17,7 @@ class _SearchProviderDropdown extends ConsumerWidget {
       ),
     );
     final colorScheme = Theme.of(context).colorScheme;
+    final desktopMornye = searchMornyeDesktop(context);
 
     final searchProviders = extensions
         .where((ext) => ext.enabled && ext.hasCustomSearch)
@@ -44,23 +45,11 @@ class _SearchProviderDropdown extends ConsumerWidget {
       );
     }
 
-    final resolvedCurrentProvider =
-        rawCurrentProvider != null &&
-            rawCurrentProvider.isNotEmpty &&
-            searchProviders.any((e) => e.id == rawCurrentProvider)
-        ? rawCurrentProvider
-        : HomeSearchProviderPolicy.defaultExtension(searchProviders)?.id;
-    final currentProvider =
-        resolvedCurrentProvider != null && resolvedCurrentProvider.isNotEmpty
-        ? resolvedCurrentProvider
-        : null;
-
-    Extension? currentExt;
-    if (currentProvider != null && currentProvider.isNotEmpty) {
-      currentExt = searchProviders
-          .where((e) => e.id == currentProvider)
-          .firstOrNull;
-    }
+    final currentExt = resolveSearchExtension(
+      searchProviders,
+      rawCurrentProvider,
+    );
+    final automatic = currentExt?.id != rawCurrentProvider;
 
     IconData displayIcon = Icons.search;
     String? iconPath;
@@ -92,14 +81,30 @@ class _SearchProviderDropdown extends ConsumerWidget {
                   errorBuilder: (_, e, st) => Icon(displayIcon, size: 20),
                 ),
               )
+            else if (desktopMornye)
+              AppIcon.adaptive(
+                displayIcon,
+                size: 16,
+                color: colorScheme.onSurfaceVariant,
+              )
             else
               Icon(displayIcon, size: 20),
-            const SizedBox(width: 2),
-            Icon(
-              Icons.arrow_drop_down,
-              size: 16,
-              color: colorScheme.onSurfaceVariant,
-            ),
+            // A computer marks the pop-up with a small chevron.
+            if (desktopMornye) ...[
+              const SizedBox(width: 3),
+              Icon(
+                CupertinoIcons.chevron_down,
+                size: 10,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ] else ...[
+              const SizedBox(width: 2),
+              Icon(
+                Icons.arrow_drop_down,
+                size: 16,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ],
           ],
         ),
         tooltip: context.l10n.homeChangeSearchProviderTooltip,
@@ -110,11 +115,18 @@ class _SearchProviderDropdown extends ConsumerWidget {
           onProviderChanged?.call();
         },
         items: [
+          AppMenuItem(
+            value: '',
+            label:
+                '${context.l10n.extensionsHomeFeedAuto} (${resolveSearchExtension(searchProviders)!.displayName})',
+            selected: automatic,
+            leading: const Icon(Icons.auto_awesome, size: 20),
+          ),
           for (final ext in searchProviders)
             AppMenuItem(
               value: ext.id,
               label: ext.displayName,
-              selected: currentProvider == ext.id,
+              selected: !automatic && currentExt?.id == ext.id,
               leading: ext.iconPath != null && ext.iconPath!.isNotEmpty
                   ? ClipRRect(
                       borderRadius: BorderRadius.circular(4),
@@ -171,9 +183,7 @@ class _TrackItemWithStatus extends ConsumerWidget {
   final Map<String, (double, double)> thumbnailSizesByExtensionId;
   final VoidCallback onSaveCover;
 
-  /// Resolved by the result page via one batch lookup instead of a per-row
-  /// exists query (which in SAF mode also costs a bridge call per row).
-  final bool isInHistory;
+  final ProviderListenable<bool> history;
 
   const _TrackItemWithStatus({
     super.key,
@@ -183,7 +193,7 @@ class _TrackItemWithStatus extends ConsumerWidget {
     required this.searchExtensionId,
     required this.showLocalLibraryIndicator,
     required this.thumbnailSizesByExtensionId,
-    required this.isInHistory,
+    required this.history,
     required this.onSaveCover,
   });
 
@@ -191,6 +201,7 @@ class _TrackItemWithStatus extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
 
+    final isInHistory = ref.watch(history);
     final isQueued = ref.watch(
       downloadQueueLookupProvider.select(
         (lookup) => lookup.byTrackId.containsKey(track.id),
@@ -746,8 +757,8 @@ class _QuickPicksPageView extends StatefulWidget {
   final ColorScheme colorScheme;
   final int itemsPerPage;
   final int totalPages;
-  final void Function(ExploreItem, BuildContext) onItemTap;
-  final void Function(ExploreItem, BuildContext) onItemMenu;
+  final ExploreItemTap onItemTap;
+  final ExploreItemTap onItemMenu;
 
   const _QuickPicksPageView({
     required this.section,
@@ -917,8 +928,15 @@ class _QuickPicksPageViewState extends State<_QuickPicksPageView> {
   }
 
   Widget _buildQuickPickItem(BuildContext itemContext, ExploreItem item) {
+    const coverSize = 48.0;
+    int? previewWidth() =>
+        CachedCoverImage.cacheExtentForLogicalSize(itemContext, coverSize);
     return InkWell(
-      onTap: () => widget.onItemTap(item, itemContext),
+      onTap: () => widget.onItemTap(
+        item,
+        itemContext,
+        previewCacheWidth: previewWidth(),
+      ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: Row(
@@ -931,12 +949,12 @@ class _QuickPicksPageViewState extends State<_QuickPicksPageView> {
                 child: item.coverUrl != null && item.coverUrl!.isNotEmpty
                     ? CachedCoverImage(
                         imageUrl: item.coverUrl!,
-                        width: 48,
-                        height: 48,
+                        width: coverSize,
+                        height: coverSize,
                         fit: BoxFit.cover,
                         errorWidget: (context, url, error) => Container(
-                          width: 48,
-                          height: 48,
+                          width: coverSize,
+                          height: coverSize,
                           color: widget.colorScheme.surfaceContainerHighest,
                           child: Icon(
                             Icons.music_note,
@@ -946,8 +964,8 @@ class _QuickPicksPageViewState extends State<_QuickPicksPageView> {
                         ),
                       )
                     : Container(
-                        width: 48,
-                        height: 48,
+                        width: coverSize,
+                        height: coverSize,
                         color: widget.colorScheme.surfaceContainerHighest,
                         child: Icon(
                           Icons.music_note,
@@ -992,7 +1010,11 @@ class _QuickPicksPageViewState extends State<_QuickPicksPageView> {
                   color: widget.colorScheme.onSurfaceVariant,
                   size: 20,
                 ),
-                onPressed: () => widget.onItemMenu(item, buttonContext),
+                onPressed: () => widget.onItemMenu(
+                  item,
+                  buttonContext,
+                  previewCacheWidth: previewWidth(),
+                ),
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               ),

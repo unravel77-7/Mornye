@@ -51,6 +51,7 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
+pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
 
 add_subdirectory("runner")
 
@@ -68,6 +69,20 @@ set_target_properties(${BINARY_NAME}
 
 
 include(flutter/generated_plugins.cmake)
+
+# The plugin's Linux folder only declares ggml binaries. Build its portable
+# C++ wrapper and keep it loaded for the Dart process-wide FFI lookup.
+foreach(feature NATIVE SSE42 AVX AVX2 FMA F16C BMI2)
+  set(GGML_${feature} OFF CACHE BOOL "Keep Whisper compatible with older CPUs")
+endforeach()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_subdirectory(
+  flutter/ephemeral/.plugin_symlinks/whisper_ggml_plus/windows
+  plugins/whisper_runtime
+)
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "-Wl,--no-as-needed" whisper_ggml_plus "-Wl,--as-needed")
+list(APPEND PLUGIN_BUNDLED_LIBRARIES ${whisper_ggml_plus_bundled_libraries})
 
 
 # === Installation ===

@@ -420,9 +420,10 @@ equalizer lives in **Settings > Playback** and in the Now Playing menu.
 
 Turn on **Hi-res and bit-perfect audio** under **Settings > Playback**, then
 choose the direct USB driver or AAudio exclusive mode. Without either, Android
-USB output needs Android 14 or later. Direct USB can be much louder than
-normal playback and the phone's volume buttons may not control it, so lower
-your DAC or amplifier volume before you press play.
+USB output needs Android 14 or later. On Direct USB, the phone's volume
+buttons adjust the DAC when it supports hardware volume and Android sends
+the keys to Mornye. For fixed-volume output, use the DAC or amplifier's own
+control. Lower the volume before you press play.
 
 </details>
 
@@ -553,6 +554,32 @@ Interested in contributing? Check out the [Contributing Guide](CONTRIBUTING.md) 
 ## Code signing policy
 
 See the [Windows code signing policy and release setup](.github/signpath/README.md#code-signing-policy).
+
+### APK signature verification
+
+The ARM64 and ARM32 APKs from [Mornye releases](https://github.com/mornyeapp/Mornye/releases)
+share the same package name and signing certificate SHA-256 fingerprint.
+To check a build installed through Obtainium or another source, share both
+lines below with [AppVerifier](https://github.com/soupslurpr/AppVerifier).
+
+```text
+com.zarz.mornye
+B2:3D:FB:B1:15:EF:3A:8E:10:02:8F:72:A1:F8:91:EF:00:38:D6:EE:93:E8:F4:D9:05:DA:04:CC:A9:9D:73:16
+```
+
+On a computer, run these commands with the [Android SDK Build Tools](https://developer.android.com/tools/apksigner).
+Replace `Mornye.apk` with the path to your download.
+
+```sh
+aapt2 dump packagename Mornye.apk
+apksigner verify --print-certs Mornye.apk
+```
+
+Compare the package name and **certificate SHA-256 digest** with the two lines
+above. Ignore differences in capitalization and colons. If verification fails
+or either value differs, do not install the APK.
+
+The hashes in `SHA256SUMS.txt` verify individual files and change with each build.
 
 ---
 

@@ -539,7 +539,10 @@ extension _HistoryStartupMaintenance on DownloadHistoryNotifier {
         storedQuality: fallbackQuality,
       );
       final composer = normalizeOptionalString(result['composer']?.toString());
-      final duration = readPositiveInt(result['duration']);
+      final duration =
+          result['duration_estimated'] == true && (item.duration ?? 0) > 0
+          ? null
+          : readPositiveInt(result['duration']);
       final trackNumber = readPositiveInt(result['track_number']);
       final totalTracks = readPositiveInt(result['total_tracks']);
       final discNumber = readPositiveInt(result['disc_number']);
@@ -651,25 +654,17 @@ extension _HistoryStartupMaintenance on DownloadHistoryNotifier {
 
         Map<String, dynamic>? probed;
         var performedFullProbe = false;
+        // The file size counts covers and tags, so bitrate comes from the
+        // audio data too; SAF files are read in place, not copied.
         if (item.lyricsMetadataScanVersion < 1 ||
             item.replayGainMetadataScanVersion < 1 ||
+            _needsAverageBitrateBackfill(item) ||
             _shouldBackfillAudioMetadataIgnoringBitrate(item)) {
           performedFullProbe = true;
           probed = await _probeAudioMetadata(
             item,
             fallbackQuality: item.quality,
           );
-        } else if (_needsAverageBitrateBackfill(item)) {
-          // A stat is enough for average bitrate and avoids copying an entire
-          // SAF file to cache merely to update the Library badge.
-          final stat = await fileStat(item.filePath);
-          final bitrate = estimateAverageBitrateKbps(
-            fileSizeBytes: stat?.size,
-            durationSeconds: item.duration,
-          );
-          if (bitrate != null) {
-            probed = {'bitrate': bitrate};
-          }
         }
         if (probed == null) {
           continue;

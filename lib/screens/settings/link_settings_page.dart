@@ -10,9 +10,11 @@ import 'package:mornye/services/link/client/link_client_discovery.dart';
 import 'package:mornye/services/link/client/link_client_pairing.dart';
 import 'package:mornye/services/link/client/link_client_session.dart';
 import 'package:mornye/services/link/desktop/link_desktop_host.dart';
+import 'package:mornye/services/link/features/link_auto_keep.dart';
 import 'package:mornye/services/link/features/link_phone_client.dart';
 import 'package:mornye/services/link/features/link_phone_options.dart';
 import 'package:mornye/services/link/link_client_api.dart';
+import 'package:mornye/services/link/link_protocol.dart';
 import 'package:mornye/services/link/sync/link_app_settings_sync.dart';
 import 'package:mornye/services/link/sync/link_profile_sync.dart';
 import 'package:mornye/services/link/sync/link_sound_sync_runner.dart';
@@ -124,6 +126,29 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
     final serverName = target.info.name.isNotEmpty
         ? target.info.name
         : name ?? host;
+    final requestPairing =
+        target.info.features?.contains(LinkHostFeatures.pairRequest) == true;
+    // A host that takes requests is asked at once; the PIN stays one tap away.
+    if (requestPairing) {
+      final outcome = await showAppDialog<LinkPairRequestOutcome>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => LinkPairRequestDialog(
+          serverName: serverName,
+          shortFingerprint: target.shortFingerprint,
+          onPair: (cancellation) => _controller.pairWithoutPin(
+            target,
+            cancellation: cancellation,
+            typed: typed,
+          ),
+        ),
+      );
+      if (!mounted || outcome == null) return;
+      if (outcome == LinkPairRequestOutcome.paired) {
+        _showPaired(serverName);
+        return;
+      }
+    }
     final paired = await showAppDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -141,14 +166,14 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
         },
       ),
     );
-    if (paired == true && mounted) {
-      _showMessage(
-        ref.read(linkPhoneOptionsProvider).showComputerSongs
-            ? context.l10n.linkPaired(serverName)
-            : context.l10n.linkPairedWithoutLibrary(serverName),
-      );
-    }
+    if (paired == true && mounted) _showPaired(serverName);
   }
+
+  void _showPaired(String serverName) => _showMessage(
+    ref.read(linkPhoneOptionsProvider).showComputerSongs
+        ? context.l10n.linkPaired(serverName)
+        : context.l10n.linkPairedWithoutLibrary(serverName),
+  );
 
   Future<void> _pairDiscovered(LinkDiscoveredServer server) => _pair(
     server.host,
@@ -190,6 +215,23 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
     if (mounted) _showMessage(context.l10n.linkForgotten(record.name));
   }
 
+  Future<void> _editPublicAddress(LinkServerRecord record) async {
+    final address = await showAppDialog<String>(
+      context: context,
+      // A stray tap beside the dialog would drop the typed address.
+      barrierDismissible: false,
+      builder: (_) => LinkPublicUrlDialog(
+        currentAddress: record.publicAddress,
+        suggestedAddress: record.suggestedPublicAddress,
+      ),
+    );
+    if (address == null || !mounted) return;
+    await _controller.setPublicAddress(
+      record.serverId,
+      address.isEmpty ? null : address,
+    );
+  }
+
   Future<void> _allowLocalNetwork() async {
     try {
       await _controller.requestLocalNetworkAccess();
@@ -198,10 +240,16 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
     }
   }
 
-  String _status(LinkClientState state, LinkServerRecord record) {
+  String _status(
+    LinkClientState state,
+    LinkServerRecord record, {
+    bool overInternet = false,
+  }) {
     final l10n = context.l10n;
     if (record.serverId != state.activeServerId) return l10n.linkStateInactive;
     return switch (state.connection) {
+      LinkConnectionState.connected when overInternet =>
+        l10n.linkStateConnectedInternet,
       LinkConnectionState.connected => l10n.linkStateConnected,
       LinkConnectionState.connecting => l10n.linkStateConnecting,
       LinkConnectionState.disconnected => l10n.linkStateDisconnected,
@@ -236,6 +284,22 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
           message: l10n.linkWifiOffMessage,
         ),
       if (active != null &&
+          (active.publicAddressInvalid ||
+              state.issue == LinkSessionIssue.identityMismatch))
+        // Still works over the home network, so a warning, not an error.
+        SettingsInfoCard(
+          tone: SettingsInfoTone.warning,
+          icon: Icons.public,
+          title: l10n.linkPublicIdentityTitle,
+          message: l10n.linkPublicIdentityMessage(active.name),
+          action: AppActionButton(
+            onPressed: _busy ? null : () => _editPublicAddress(active),
+            icon: const Icon(Icons.edit_outlined),
+            label: Text(l10n.linkPublicUrlChange),
+            tonal: true,
+          ),
+        )
+      else if (active != null &&
           state.connection != LinkConnectionState.connected &&
           (state.issue == LinkSessionIssue.certificate ||
               state.certificateChanged(active)))
@@ -280,6 +344,14 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
     final l10n = context.l10n;
     final active = record.serverId == state.activeServerId;
     final scheme = Theme.of(context).colorScheme;
+    // The session says whether it reached the host at its public address.
+    final session = ref.watch(linkActiveClientProvider);
+    final publicOrigin = switch (active ? session : null) {
+      LinkPublicOriginClient(activeOriginIsPublic: true, :final activeOrigin) =>
+        activeOrigin,
+      _ => null,
+    };
+    final host = publicOrigin?.host ?? Uri.parse(record.address).host;
     return SettingsItem(
       icon: record.isPhone ? Icons.phone_android : Icons.computer,
       showIconInMornye: true,
@@ -295,7 +367,8 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
               ).textTheme.labelMedium?.copyWith(color: scheme.primary),
             )
           : null,
-      subtitle: '${_status(state, record)} · ${Uri.parse(record.address).host}',
+      subtitle:
+          '${_status(state, record, overInternet: publicOrigin != null)} · $host',
       onTap: _busy
           ? null
           : active
@@ -312,12 +385,26 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
     );
   }
 
+  /// The host's public address under its row, as text rather than a button.
+  Widget _publicAddressRow(LinkServerRecord record) {
+    final l10n = context.l10n;
+    return SettingsItem(
+      key: ValueKey('link-public-address-${record.serverId}'),
+      icon: Icons.public,
+      showIconInMornye: true,
+      title: l10n.linkPublicUrlTitle,
+      subtitle: record.publicAddress ?? l10n.linkPublicUrlNotSet,
+      onTap: _busy ? null : () => _editPublicAddress(record),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final state = ref.watch(linkClientControllerProvider);
     final options = ref.watch(linkPhoneOptionsProvider);
     final optionsNotifier = ref.read(linkPhoneOptionsProvider.notifier);
+    final kept = ref.watch(linkKeptCollectionsProvider).value;
     final hideDisconnected = ref.watch(
       settingsProvider.select((s) => s.linkHideDisconnectedSongs),
     );
@@ -362,7 +449,12 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
                 // The Transfers row is its own widget, so mark the rows.
                 connected: true,
                 children: [
-                  for (final record in state.servers) _pairedRow(state, record),
+                  for (final record in state.servers) ...[
+                    _pairedRow(state, record),
+                    // A phone host is reached at home, not at a public name.
+                    if (!record.isPhone || record.publicAddress != null)
+                      _publicAddressRow(record),
+                  ],
                   if (metadataUpdate) const LinkMetadataUpdateSettingsItem(),
                   const LinkTransfersSettingsItem(),
                 ],
@@ -371,6 +463,26 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
               ...settingsSectionSlivers(
                 title: l10n.linkPhoneSection,
                 children: [
+                  for (final server in state.servers)
+                    if (!server.isPhone)
+                      SettingsSwitchItem(
+                        icon: Icons.download_for_offline_outlined,
+                        title: l10n.linkKeepComputerDownloads(server.name),
+                        subtitle: l10n.linkKeepComputerDownloadsSubtitle,
+                        value:
+                            kept?.contains(
+                              linkKeptDownloads(server.serverId),
+                            ) ??
+                            false,
+                        onChanged: kept == null
+                            ? null
+                            : (value) => ref
+                                  .read(linkKeptCollectionsProvider.notifier)
+                                  .setKept(
+                                    linkKeptDownloads(server.serverId),
+                                    value,
+                                  ),
+                      ),
                   SettingsSwitchItem(
                     icon: Icons.devices_other_outlined,
                     title: l10n.linkShowComputerSongsTitle,
@@ -400,6 +512,15 @@ class _LinkSettingsPageState extends ConsumerState<LinkSettingsPage> {
                     value: options.shareSongs,
                     onChanged: options.loaded
                         ? optionsNotifier.setShareSongs
+                        : null,
+                  ),
+                  SettingsSwitchItem(
+                    icon: Icons.compress,
+                    title: l10n.linkCompressUploadsTitle,
+                    subtitle: l10n.linkCompressUploadsSubtitle,
+                    value: options.compressUploads,
+                    onChanged: options.loaded
+                        ? optionsNotifier.setCompressUploads
                         : null,
                   ),
                   // Always on, so a row to read, not a switch.

@@ -5,6 +5,37 @@ import 'package:mornye/models/theme_settings.dart';
 import 'package:mornye/utils/artist_utils.dart';
 
 void main() {
+  test('lock screen lyrics default to the original and restore by name', () {
+    const original = LockScreenLyricsPreference.original;
+    expect(const AppSettings().lockScreenLyricsPreference, original);
+    for (final json in <Map<String, dynamic>>[
+      {},
+      {'lockScreenLyricsPreference': null},
+      {'lockScreenLyricsPreference': 'unknown'},
+      {'lockScreenLyricsPreference': 1},
+    ]) {
+      expect(AppSettings.fromJson(json).lockScreenLyricsPreference, original);
+    }
+    const settings = AppSettings(
+      lyricsRomanize: false,
+      lyricsRomanizedMainLine: false,
+      playerLyricSnippetTranslation: true,
+    );
+    for (final choice in LockScreenLyricsPreference.values) {
+      final next = settings.copyWith(lockScreenLyricsPreference: choice);
+      expect(next.toJson(), {
+        ...settings.toJson(),
+        'lockScreenLyricsPreference': choice.name,
+      });
+      expect(
+        AppSettings.fromJson(
+          next.toJson(),
+        ).copyWith(lockScreenLyrics: true).lockScreenLyricsPreference,
+        choice,
+      );
+    }
+  });
+
   test('startup tab round-trips and falls back to Home for old settings', () {
     expect(const AppSettings().startupTab, StartupTab.home);
     for (final json in <Map<String, dynamic>>[
@@ -154,6 +185,34 @@ void main() {
     final off = const AppSettings().copyWith(swipeToQueue: false);
     expect(AppSettings.fromJson(off.toJson()).swipeToQueue, isFalse);
     expect(off.copyWith(locale: 'id').swipeToQueue, isFalse);
+  });
+
+  test('Shuffle with nothing queued is on by default and remembers off', () {
+    expect(const AppSettings().shuffleLibraryWhenEmpty, isTrue);
+    expect(AppSettings.fromJson({}).shuffleLibraryWhenEmpty, isTrue);
+    final off = const AppSettings().copyWith(shuffleLibraryWhenEmpty: false);
+    expect(AppSettings.fromJson(off.toJson()).shuffleLibraryWhenEmpty, isFalse);
+    expect(off.copyWith(locale: 'id').shuffleLibraryWhenEmpty, isFalse);
+  });
+
+  test('Stop when cleared from recent apps is off by default and '
+      'remembers on', () {
+    expect(const AppSettings().stopWhenClearedFromRecents, isFalse);
+    expect(AppSettings.fromJson({}).stopWhenClearedFromRecents, isFalse);
+    final on = const AppSettings().copyWith(stopWhenClearedFromRecents: true);
+    expect(
+      AppSettings.fromJson(on.toJson()).stopWhenClearedFromRecents,
+      isTrue,
+    );
+    expect(on.copyWith(locale: 'id').stopWhenClearedFromRecents, isTrue);
+  });
+
+  test('Artist pictures are not looked up by default and remember on', () {
+    expect(const AppSettings().libraryArtistPictures, isFalse);
+    expect(AppSettings.fromJson({}).libraryArtistPictures, isFalse);
+    final on = const AppSettings().copyWith(libraryArtistPictures: true);
+    expect(AppSettings.fromJson(on.toJson()).libraryArtistPictures, isTrue);
+    expect(on.copyWith(locale: 'id').libraryArtistPictures, isTrue);
   });
 
   test('A Library song tap opens details by default and remembers play', () {

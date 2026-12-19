@@ -9,6 +9,8 @@ class ImpellerCompatibilityTest {
     fun knownRasterCrashUsesFallbackOnTheReportedDeviceAndAndroidVersion() {
         assertTrue(hasKnownImpellerRasterCrash(35, "Xiaomi", "25053PC47I"))
         assertTrue(hasKnownImpellerRasterCrash(35, "XIAOMI", "25053pc47i"))
+        assertTrue(hasKnownImpellerRasterCrash(36, "Xiaomi", "23090RA98G"))
+        assertFalse(hasKnownImpellerRasterCrash(35, "Xiaomi", "23090RA98G"))
     }
 
     @Test
@@ -21,6 +23,57 @@ class ImpellerCompatibilityTest {
     fun sonySnapshotCrashUsesFallbackOnTheReportedDeviceAndAndroidVersion() {
         assertTrue(hasKnownImpellerRasterCrash(33, "Sony", "SOG04"))
         assertTrue(hasKnownImpellerRasterCrash(33, "SONY", "sog04"))
+    }
+
+    @Test
+    fun pixelMaliFenceCrashUsesFallbackOnlyOnTheReportedDeviceAndAndroidVersion() {
+        assertTrue(hasKnownImpellerRasterCrash(37, "Google", "Pixel 9a"))
+        assertTrue(hasKnownImpellerRasterCrash(37, "GOOGLE", "pixel 9a"))
+        assertFalse(hasKnownImpellerRasterCrash(36, "Google", "Pixel 9a"))
+        assertFalse(hasKnownImpellerRasterCrash(38, "Google", "Pixel 9a"))
+        assertFalse(hasKnownImpellerRasterCrash(37, "Google", "Pixel 9"))
+        assertFalse(hasKnownImpellerRasterCrash(37, "Other", "Pixel 9a"))
+    }
+
+    @Test
+    fun infinixMaliCrashUsesFallbackOnlyOnX6876WithAndroid16() {
+        assertTrue(hasKnownImpellerRasterCrash(36, "INFINIX", "Infinix X6876"))
+        assertTrue(hasKnownImpellerRasterCrash(36, "infinix", "infinix x6876"))
+        assertFalse(hasKnownImpellerRasterCrash(35, "Infinix", "Infinix X6876"))
+        assertFalse(hasKnownImpellerRasterCrash(37, "Infinix", "Infinix X6876"))
+        assertFalse(hasKnownImpellerRasterCrash(36, "Infinix", "Infinix X6876B"))
+        assertFalse(hasKnownImpellerRasterCrash(36, "Other", "Infinix X6876"))
+    }
+
+    @Test
+    fun surfaceTeardownAnrUsesFallbackOnlyOnTheReportedDeviceAndAndroidVersion() {
+        assertTrue(hasReportedImpellerSurfaceAnr(34, "Xiaomi", "22071219CG"))
+        assertTrue(hasReportedImpellerSurfaceAnr(34, "XIAOMI", "22071219cg"))
+        assertFalse(hasReportedImpellerSurfaceAnr(33, "Xiaomi", "22071219CG"))
+        assertFalse(hasReportedImpellerSurfaceAnr(35, "Xiaomi", "22071219CG"))
+        assertFalse(hasReportedImpellerSurfaceAnr(34, "Xiaomi", "22071219CI"))
+        assertFalse(hasReportedImpellerSurfaceAnr(34, "Other", "22071219CG"))
+    }
+
+    @Test
+    fun pixelSurfaceAnrUsesFallbackOnlyOnPixel10ProWithAndroid17() {
+        assertTrue(hasReportedImpellerSurfaceAnr(37, "Google", "Pixel 10 Pro"))
+        assertTrue(hasReportedImpellerSurfaceAnr(37, "GOOGLE", "pixel 10 pro"))
+        assertFalse(hasReportedImpellerSurfaceAnr(36, "Google", "Pixel 10 Pro"))
+        assertFalse(hasReportedImpellerSurfaceAnr(38, "Google", "Pixel 10 Pro"))
+        assertFalse(hasReportedImpellerSurfaceAnr(37, "Google", "Pixel 10"))
+        assertFalse(hasReportedImpellerSurfaceAnr(37, "Google", "Pixel 10 Pro XL"))
+        assertFalse(hasReportedImpellerSurfaceAnr(37, "Other", "Pixel 10 Pro"))
+    }
+
+    @Test
+    fun infinixSurfaceAnrUsesFallbackOnlyOnX676CWithAndroid12() {
+        assertTrue(hasReportedImpellerSurfaceAnr(31, "INFINIX", "Infinix X676C"))
+        assertTrue(hasReportedImpellerSurfaceAnr(31, "infinix", "infinix x676c"))
+        assertFalse(hasReportedImpellerSurfaceAnr(30, "Infinix", "Infinix X676C"))
+        assertFalse(hasReportedImpellerSurfaceAnr(32, "Infinix", "Infinix X676C"))
+        assertFalse(hasReportedImpellerSurfaceAnr(31, "Infinix", "Infinix X676"))
+        assertFalse(hasReportedImpellerSurfaceAnr(31, "Other", "Infinix X676C"))
     }
 
     @Test

@@ -477,7 +477,24 @@ void main() {
             localFts: LibraryDatabase.instance.searchFtsAvailable,
             shadowSnapshot: snapshot,
           ).albumPage(request);
-          final (sql, args) = recorder.queries.single;
+          // The album-artist keys that credit the artist, then the page.
+          expect(recorder.queries, hasLength(2));
+          final (ownerSql, ownerArgs) = recorder.queries.first;
+          final ownerPlan = (await library.rawQuery(
+            'EXPLAIN QUERY PLAN $ownerSql',
+            ownerArgs,
+          )).map((row) => row['detail'] as String).toList();
+          // Reads the album-artist indexes, never the song rows.
+          expect(
+            ownerPlan.where(
+              (detail) =>
+                  detail.startsWith('SCAN') &&
+                  !detail.contains('COVERING INDEX'),
+            ),
+            isEmpty,
+            reason: ownerPlan.join('\n'),
+          );
+          final (sql, args) = recorder.queries.last;
           final plan = (await library.rawQuery(
             'EXPLAIN QUERY PLAN $sql',
             args,
@@ -508,7 +525,7 @@ void main() {
     'each lyrics index batch seeks past the last song instead of rescanning',
     () async {
       await _seed();
-      final db = await LibraryDatabase.instance.openLyricsSearchDatabase();
+      final db = await LibraryDatabase.instance.openWithHistory();
       final store = LibraryLyricsSearchStore(db, readLyrics: (_) async => '');
       recording = true;
       await store.index(includeLocal: true, cancelled: () => false).last;

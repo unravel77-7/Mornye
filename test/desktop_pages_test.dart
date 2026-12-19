@@ -24,6 +24,7 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/app_bottom_sheet.dart';
 import 'package:mornye/widgets/app_progress_indicator.dart';
+import 'package:mornye/widgets/cover_viewer.dart';
 import 'package:mornye/widgets/desktop/desktop_commands.dart';
 import 'package:mornye/widgets/desktop/desktop_downloads_button.dart';
 import 'package:mornye/widgets/desktop/desktop_inspector.dart';
@@ -31,7 +32,6 @@ import 'package:mornye/widgets/desktop/desktop_navigation.dart';
 import 'package:mornye/widgets/desktop/desktop_now_playing.dart';
 import 'package:mornye/widgets/playback_seek_slider.dart';
 import 'package:mornye/widgets/player_artwork.dart';
-import 'package:mornye/widgets/settings_form.dart';
 import 'package:mornye/widgets/desktop/desktop_shortcuts.dart';
 import 'package:mornye/widgets/desktop/desktop_window.dart'
     show desktopWindowFullScreen;
@@ -163,8 +163,7 @@ void main() {
     final style = mornye ? 'Mornye' : 'Material';
 
     group('$style settings', () {
-      testWidgets('shows categories ${mornye ? 'as tabs above' : 'beside'} the '
-          'selected page', (tester) async {
+      testWidgets('shows categories beside the selected page', (tester) async {
         final semantics = tester.ensureSemantics();
         await setWindow(tester, 1400);
         await tester.pumpWidget(
@@ -195,38 +194,87 @@ void main() {
         await tester.pumpAndSettle();
         final detail = find.descendant(
           of: find.byType(Navigator).last,
-          // The Mornye band names the page; the page itself is a form.
-          matching: mornye
-              ? find.byType(SettingsFormGroup)
-              : find.text('Appearance'),
+          matching: find.text('Appearance'),
         );
         expect(detail, findsWidgets);
-        if (mornye) {
-          expect(
-            find.descendant(of: list, matching: find.text('Appearance')),
-            findsNWidgets(2),
-          );
-          // The tabs sit above the page, not beside it.
-          expect(
-            tester.getBottomLeft(list).dy,
-            lessThanOrEqualTo(
-              tester.getTopLeft(find.byType(Navigator).last).dy,
-            ),
-          );
-        }
         expect(
           tester.getSemantics(
-            mornye
-                ? appearance
-                : find.descendant(
-                    of: appearance,
-                    matching: find.byType(InkWell),
-                  ),
+            find.descendant(of: appearance, matching: find.byType(InkWell)),
           ),
           isSemantics(isSelected: true, hasTapAction: true),
         );
         semantics.dispose();
         expect(list, findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('opens on the first category, with support beside About', (
+        tester,
+      ) async {
+        final semantics = tester.ensureSemantics();
+        // Tall enough to build every category.
+        tester.view.physicalSize = const Size(1400, 2400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          app(
+            mornye: mornye,
+            home: Scaffold(
+              body: SettingsTab(
+                remoteConfigService: AppRemoteConfigService(
+                  client: MockClient(
+                    (_) async => http.Response(
+                      '{"donate":{"monthly_goal":{"enabled":true,'
+                      '"active":true,"progress_ratio":0.09,'
+                      '"progress_percent":9,"display":{"percentage":true}}}}',
+                      200,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final list = find.byKey(const ValueKey('settings-category-list'));
+        final categories = [
+          for (final element
+              in find
+                  .descendant(
+                    of: list,
+                    matching: find.byWidgetPredicate((widget) {
+                      final key = widget.key;
+                      return key is ValueKey<String> &&
+                          key.value.startsWith('settings-category:');
+                    }),
+                  )
+                  .evaluate())
+            (element.widget.key! as ValueKey<String>).value,
+        ];
+        expect(categories.sublist(0, 2), [
+          'settings-category:profile',
+          'settings-category:Appearance',
+        ]);
+        expect(categories.sublist(categories.length - 2), [
+          'settings-category:Support Development',
+          'settings-category:About',
+        ]);
+        expect(
+          tester.getSemantics(
+            find.descendant(
+              of: find.byKey(const ValueKey('settings-category:Appearance')),
+              matching: find.byType(InkWell),
+            ),
+          ),
+          isSemantics(isSelected: true),
+        );
+        // The goal and its percentage belong to the Donate page.
+        expect(
+          find.descendant(of: list, matching: find.text('9%')),
+          findsNothing,
+        );
+        semantics.dispose();
         expect(tester.takeException(), isNull);
       });
 
@@ -277,147 +325,50 @@ void main() {
         expect(tester.takeException(), isNull);
       });
 
-      if (mornye) {
-        testWidgets('tabs that do not fit open from the chevron', (
-          tester,
-        ) async {
-          await setWindow(tester, 1400);
-          await tester.pumpWidget(
-            app(
-              mornye: true,
-              home: Scaffold(
-                body: SettingsTab(
-                  remoteConfigService: AppRemoteConfigService(
-                    client: MockClient((_) async => http.Response('{}', 200)),
-                  ),
+      testWidgets('shows a scrollbar and the wheel reaches the last category', (
+        tester,
+      ) async {
+        // A short window: the last categories start below the fold.
+        tester.view.physicalSize = const Size(1400, 480);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          app(
+            mornye: mornye,
+            home: Scaffold(
+              body: SettingsTab(
+                remoteConfigService: AppRemoteConfigService(
+                  client: MockClient((_) async => http.Response('{}', 200)),
                 ),
               ),
             ),
-          );
-          await tester.pumpAndSettle();
-          final list = find.byKey(const ValueKey('settings-category-list'));
-          final about = find.byKey(const ValueKey('settings-category:About'));
-          // The last tab waits behind the chevron, as in a native toolbar.
-          expect(about, findsNothing);
-          await tester.tap(find.byKey(const ValueKey('settings-tab-overflow')));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('About').last);
-          await tester.pumpAndSettle();
-          expect(
-            find.descendant(of: list, matching: find.text('About')),
-            findsOneWidget,
-          );
-          expect(tester.takeException(), isNull);
-        });
-
-        testWidgets('search results replace the page and open their tab', (
-          tester,
-        ) async {
-          await setWindow(tester, 1400);
-          await tester.pumpWidget(
-            app(
-              mornye: true,
-              home: Scaffold(
-                body: SettingsTab(
-                  remoteConfigService: AppRemoteConfigService(
-                    client: MockClient((_) async => http.Response('{}', 200)),
-                  ),
-                ),
-              ),
-            ),
-          );
-          await tester.pumpAndSettle();
-          final list = find.byKey(const ValueKey('settings-category-list'));
-          await tester.enterText(
-            find.descendant(of: list, matching: find.byType(EditableText)),
-            'gapless',
-          );
-          await tester.pumpAndSettle();
-          final result = find.byWidgetPredicate((widget) {
-            final key = widget.key;
-            return key is ValueKey<String> &&
-                key.value.startsWith('settings-search:Playback:');
-          });
-          expect(result, findsOneWidget);
-          await tester.tap(result);
-          await tester.pumpAndSettle();
-          expect(result, findsNothing);
-          expect(
-            find.descendant(of: list, matching: find.text('Playback')),
-            findsNWidgets(2),
-          );
-          expect(
-            tester
-                .widget<EditableText>(
-                  find.descendant(
-                    of: list,
-                    matching: find.byType(EditableText),
-                  ),
-                )
-                .controller
-                .text,
-            isEmpty,
-          );
-          expect(tester.takeException(), isNull);
-        });
-      }
-
-      if (!mornye) {
-        testWidgets(
-          'shows a scrollbar and the wheel reaches the last category',
-          (tester) async {
-            // A short window: the last categories start below the fold.
-            tester.view.physicalSize = const Size(1400, 480);
-            tester.view.devicePixelRatio = 1;
-            addTearDown(tester.view.reset);
-            await tester.pumpWidget(
-              app(
-                mornye: mornye,
-                home: Scaffold(
-                  body: SettingsTab(
-                    remoteConfigService: AppRemoteConfigService(
-                      client: MockClient((_) async => http.Response('{}', 200)),
-                    ),
-                  ),
-                ),
-              ),
-            );
-            await tester.pumpAndSettle();
-            final list = find.byKey(const ValueKey('settings-category-list'));
-            // Without a wheel, the bar is the only way down with a mouse.
-            expect(
-              find.descendant(of: list, matching: find.byType(Scrollbar)),
-              findsOneWidget,
-            );
-            expect(
-              find.descendant(
-                of: find.byType(Navigator).last,
-                matching: find.byType(Scrollbar),
-              ),
-              findsWidgets,
-            );
-            final about = find.byKey(const ValueKey('settings-category:About'));
-            expect(about.hitTestable(), findsNothing);
-            final wheel = TestPointer(1, PointerDeviceKind.mouse);
-            await tester.sendEventToBinding(
-              wheel.hover(tester.getCenter(list)),
-            );
-            for (
-              var i = 0;
-              i < 20 && about.hitTestable().evaluate().isEmpty;
-              i++
-            ) {
-              await tester.sendEventToBinding(
-                wheel.scroll(const Offset(0, 120)),
-              );
-              await tester.pumpAndSettle();
-            }
-            expect(about.hitTestable(), findsOneWidget);
-            expect(tester.takeException(), isNull);
-          },
-          variant: TargetPlatformVariant.only(TargetPlatform.windows),
+          ),
         );
-      }
+        await tester.pumpAndSettle();
+        final list = find.byKey(const ValueKey('settings-category-list'));
+        // Without a wheel, the bar is the only way down with a mouse.
+        expect(
+          find.descendant(of: list, matching: find.byType(Scrollbar)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(Navigator).last,
+            matching: find.byType(Scrollbar),
+          ),
+          findsWidgets,
+        );
+        final about = find.byKey(const ValueKey('settings-category:About'));
+        expect(about.hitTestable(), findsNothing);
+        final wheel = TestPointer(1, PointerDeviceKind.mouse);
+        await tester.sendEventToBinding(wheel.hover(tester.getCenter(list)));
+        for (var i = 0; i < 20 && about.hitTestable().evaluate().isEmpty; i++) {
+          await tester.sendEventToBinding(wheel.scroll(const Offset(0, 120)));
+          await tester.pumpAndSettle();
+        }
+        expect(about.hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
       testWidgets('the single list shows a scrollbar', (tester) async {
         await setWindow(tester, 600);
@@ -652,6 +603,40 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.text('Next song'), findsWidgets);
           expect(find.text(l10n.mornyeGetInfo), findsNothing);
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('the Now Playing menu opens the cover viewer', (
+          tester,
+        ) async {
+          final items = StreamController<MediaItem?>();
+          addTearDown(items.close);
+          await pumpShell(
+            tester,
+            1400,
+            nowPlaying: const DesktopNowPlaying(),
+            items: items.stream,
+          );
+          items.add(_track.copyWith(artUri: Uri.file('/no/such/cover.jpg')));
+          desktopNowPlayingOpen.value = true;
+          await tester.pumpAndSettle();
+          final now = tester.element(find.byType(DesktopNowPlaying));
+          await tester.tap(
+            findByTooltip(MaterialLocalizations.of(now).moreButtonTooltip),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(AppLocalizations.of(now).coverViewerOpen));
+          // The menu leaves, then the cover decodes for at most 250 ms.
+          for (var frame = 0; frame < 20; frame++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          await tester.pumpAndSettle();
+          expect(find.byType(CoverViewer), findsOneWidget);
+          // Escape closes the viewer and leaves Now Playing open.
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(find.byType(CoverViewer), findsNothing);
+          expect(find.byType(DesktopNowPlaying), findsOneWidget);
           expect(tester.takeException(), isNull);
         });
       }

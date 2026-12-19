@@ -93,9 +93,9 @@ extension _HomeTabSearchWideUI on _HomeTabState {
     // A compact preview of result types precedes the full shelves. The
     // provider does not supply a relevance ranking across different types.
     final topResults = overview && context.isMornye;
+    final history = _historySnapshot.historyFor(songs);
 
     void addSongs() {
-      final isInHistory = _watchSearchHistory(resultsRef, songs);
       final songFilter = overview ? filterFor('track') : null;
       Widget cell(BuildContext context, int index, double extent) =>
           _SearchSongCoverCell(
@@ -103,7 +103,7 @@ extension _HomeTabSearchWideUI on _HomeTabState {
             key: ValueKey('track-${songs[index].id}#${songIndexes[index]}'),
             track: songs[index],
             extent: extent,
-            isInHistory: isInHistory(index),
+            history: history(index),
             showLocalLibraryIndicator: showLocalLibraryIndicator,
             onDownload: ({bool forceQualityPicker = false}) => _downloadTrack(
               songIndexes[index],
@@ -133,7 +133,6 @@ extension _HomeTabSearchWideUI on _HomeTabState {
     if (topResults) {
       final albums = _sortCollectionResults(buckets.albumItems);
       final playlists = _sortCollectionResults(buckets.playlistItems);
-      final isInHistory = _watchSearchHistory(resultsRef, songs);
       final picks = [
         for (final (kind, index) in _topResultPicks(
           songs: songs.length,
@@ -144,7 +143,7 @@ extension _HomeTabSearchWideUI on _HomeTabState {
             'track' => _SearchTopSongCard(
               key: ValueKey('top-track-${songs[index].id}'),
               track: songs[index],
-              isInHistory: isInHistory(index),
+              history: history(index),
               showLocalLibraryIndicator: showLocalLibraryIndicator,
               onDownload: ({bool forceQualityPicker = false}) => _downloadTrack(
                 songIndexes[index],
@@ -384,7 +383,7 @@ extension _HomeTabSearchWideUI on _HomeTabState {
                 padding: EdgeInsets.symmetric(horizontal: edge),
                 itemCount: count,
                 separatorBuilder: (_, _) =>
-                    const SizedBox(width: searchCoverGap),
+                    SizedBox(width: searchShelfGap(context)),
                 itemBuilder: (context, index) => SizedBox(
                   width: extent,
                   child: cell(context, index, extent),
@@ -412,6 +411,7 @@ class _SearchTopResultCard extends StatelessWidget {
     required this.onTap,
     this.onLongPress,
     required this.onContextMenu,
+    this.opensPage = false,
   });
 
   static const _artwork = 42.0;
@@ -426,6 +426,9 @@ class _SearchTopResultCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final ValueChanged<Offset> onContextMenu;
+
+  /// An album or playlist, which a computer ends in a chevron.
+  final bool opensPage;
 
   @override
   Widget build(BuildContext context) {
@@ -445,6 +448,22 @@ class _SearchTopResultCard extends StatelessWidget {
     final subtitle = artistName.isEmpty
         ? kindLabel
         : '$kindLabel · $artistName';
+    // A computer sets the reference app's filled tile.
+    if (searchMornyeDesktop(context)) {
+      return _SearchDesktopTile(
+        artwork: _SearchDesktopArtwork(
+          url: coverUrl,
+          icon: placeholderIcon,
+          size: _SearchDesktopTile.artworkSize,
+        ),
+        title: title,
+        subtitle: subtitle,
+        explicit: explicit,
+        chevron: opensPage,
+        onTap: onTap,
+        onMenu: (anchor) => onContextMenu(anchor.bottomLeft),
+      );
+    }
     return DesktopContextMenuRegion(
       onContextMenu: onContextMenu,
       child: Material(
@@ -514,19 +533,20 @@ class _SearchTopSongCard extends ConsumerWidget {
   const _SearchTopSongCard({
     super.key,
     required this.track,
-    required this.isInHistory,
+    required this.history,
     required this.showLocalLibraryIndicator,
     required this.onDownload,
   });
 
   final Track track;
-  final bool isInHistory;
+  final ProviderListenable<bool> history;
   final bool showLocalLibraryIndicator;
   final void Function({bool forceQualityPicker}) onDownload;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
+    final isInHistory = ref.watch(history);
     final isQueued = ref.watch(
       downloadQueueLookupProvider.select(
         (lookup) => lookup.byTrackId.containsKey(track.id),
@@ -606,6 +626,7 @@ class _SearchTopCollectionCard extends StatelessWidget {
       kindLabel: kindLabel,
       artistName: item.artistName,
       explicit: item.explicit == true,
+      opensPage: true,
       onTap: onTap,
       onContextMenu: (position) => showContextMenu(
         context,
@@ -648,7 +669,7 @@ class _SearchSongCoverCell extends ConsumerWidget {
     super.key,
     required this.track,
     required this.extent,
-    required this.isInHistory,
+    required this.history,
     required this.showLocalLibraryIndicator,
     required this.onDownload,
     required this.onSaveCover,
@@ -657,7 +678,7 @@ class _SearchSongCoverCell extends ConsumerWidget {
   final Track track;
 
   final double extent;
-  final bool isInHistory;
+  final ProviderListenable<bool> history;
   final bool showLocalLibraryIndicator;
   final void Function({bool forceQualityPicker}) onDownload;
   final VoidCallback onSaveCover;
@@ -668,6 +689,7 @@ class _SearchSongCoverCell extends ConsumerWidget {
     final colorScheme = theme.colorScheme;
     final l10n = context.l10n;
     final mornye = context.isMornye;
+    final isInHistory = ref.watch(history);
     final isQueued = ref.watch(
       downloadQueueLookupProvider.select(
         (lookup) => lookup.byTrackId.containsKey(track.id),
@@ -690,8 +712,15 @@ class _SearchSongCoverCell extends ConsumerWidget {
         (keys) => keys.contains(candidateFromTrack(track).trackKey),
       ),
     );
-    // The Library grids' cover corners.
-    final radius = BorderRadius.circular(mornye ? 8 : 12);
+    final desktopMornye = searchMornyeDesktop(context);
+    // The Library grids' cover corners; Home's shelf corners on a computer.
+    final radius = BorderRadius.circular(
+      desktopMornye
+          ? _homeShelfRadiusOf(context)
+          : mornye
+          ? 8
+          : 12,
+    );
 
     void showOptions({Offset? position, bool held = false}) =>
         TrackCollectionQuickActions.showTrackOptionsSheet(
@@ -751,17 +780,24 @@ class _SearchSongCoverCell extends ConsumerWidget {
             isInLocalLibrary: isInLocalLibrary,
             onDownload: onDownload,
           ),
-          onLongPress: () => showOptions(held: true),
+          // A Mornye computer keeps shelf tiles still, menus on a right click.
+          onLongPress: desktopMornye ? null : () => showOptions(held: true),
           borderRadius: radius,
           // The M3 hover state layer; a pointer press shows as a state
           // layer rather than a ripple.
-          hoverColor: mornye
+          hoverColor: desktopMornye
+              ? Colors.transparent
+              : mornye
               ? null
               : colorScheme.onSurface.withValues(alpha: 0.08),
-          highlightColor: desktopMaterial
+          highlightColor: desktopMornye
+              ? Colors.transparent
+              : desktopMaterial
               ? colorScheme.onSurface.withValues(alpha: 0.1)
               : null,
-          splashFactory: desktopMaterial ? NoSplash.splashFactory : null,
+          splashFactory: desktopMaterial || desktopMornye
+              ? NoSplash.splashFactory
+              : null,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -806,24 +842,32 @@ class _SearchSongCoverCell extends ConsumerWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 8),
-              Text(
-                track.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
+              if (desktopMornye)
+                _SearchCoverCaption(
+                  title: track.name,
+                  subtitle: track.artistName,
+                  explicit: track.explicit == true,
+                )
+              else ...[
+                const SizedBox(height: 8),
+                Text(
+                  track.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                track.artistName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
+                const SizedBox(height: 2),
+                Text(
+                  track.artistName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -859,8 +903,15 @@ class _SearchCoverCell extends StatelessWidget {
     final mornye = context.isMornye;
     final isArtist = item.isArtistItem;
     final hasCover = item.coverUrl?.isNotEmpty == true;
-    // The Library grids' cover corners.
-    final radius = BorderRadius.circular(mornye ? 8 : 12);
+    final desktopMornye = searchMornyeDesktop(context);
+    // The Library grids' cover corners; Home's shelf corners on a computer.
+    final radius = BorderRadius.circular(
+      desktopMornye
+          ? _homeShelfRadiusOf(context)
+          : mornye
+          ? 8
+          : 12,
+    );
 
     final placeholder = Container(
       width: extent,
@@ -910,70 +961,91 @@ class _SearchCoverCell extends StatelessWidget {
 
     final textAlign = isArtist ? TextAlign.center : TextAlign.start;
     final desktopMaterial = isDesktopPlatform && !mornye;
-    return DesktopContextMenuRegion(
-      onContextMenu: (position) => showContextMenu(
-        context,
-        position: position,
-        groups: [
-          [
-            ContextMenuAction(
-              icon: Icons.open_in_new,
-              label: l10n.desktopMenuOpen,
-              onSelected: onTap,
-            ),
-            if (hasCover)
+    return MornyeZoomSource(
+      radius: radius.topLeft.x,
+      child: DesktopContextMenuRegion(
+        onContextMenu: (position) => showContextMenu(
+          context,
+          position: position,
+          groups: [
+            [
               ContextMenuAction(
-                icon: Icons.image_outlined,
-                label: l10n.trackSaveCoverArt,
-                onSelected: onSaveCover,
+                icon: Icons.open_in_new,
+                label: l10n.desktopMenuOpen,
+                onSelected: onTap,
               ),
-          ],
-        ],
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: radius,
-          // The M3 hover state layer; a pointer press shows as a state
-          // layer rather than a ripple.
-          hoverColor: mornye
-              ? null
-              : colorScheme.onSurface.withValues(alpha: 0.08),
-          highlightColor: desktopMaterial
-              ? colorScheme.onSurface.withValues(alpha: 0.1)
-              : null,
-          splashFactory: desktopMaterial ? NoSplash.splashFactory : null,
-          child: Column(
-            crossAxisAlignment: isArtist
-                ? CrossAxisAlignment.center
-                : CrossAxisAlignment.start,
-            children: [
-              cover,
-              const SizedBox(height: 8),
-              Text(
-                item.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: textAlign,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
+              if (hasCover)
+                ContextMenuAction(
+                  icon: Icons.image_outlined,
+                  label: l10n.trackSaveCoverArt,
+                  onSelected: onSaveCover,
                 ),
-              ),
-              // Artist cards need no repeated artist-name subtitle.
-              if (!(mornye && isArtist)) ...[
-                const SizedBox(height: 2),
-                Text(
-                  _CollectionItemWidget.subtitleOf(context, item),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: textAlign,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
             ],
+          ],
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: radius,
+            // The M3 hover state layer; a pointer press shows as a state
+            // layer rather than a ripple. A Mornye computer keeps tiles still.
+            hoverColor: desktopMornye
+                ? Colors.transparent
+                : mornye
+                ? null
+                : colorScheme.onSurface.withValues(alpha: 0.08),
+            highlightColor: desktopMornye
+                ? Colors.transparent
+                : desktopMaterial
+                ? colorScheme.onSurface.withValues(alpha: 0.1)
+                : null,
+            splashFactory: desktopMaterial || desktopMornye
+                ? NoSplash.splashFactory
+                : null,
+            child: Column(
+              crossAxisAlignment: isArtist
+                  ? CrossAxisAlignment.center
+                  : CrossAxisAlignment.start,
+              children: [
+                cover,
+                if (desktopMornye)
+                  _SearchCoverCaption(
+                    title: item.name,
+                    // Artist cards need no repeated artist-name subtitle.
+                    subtitle: isArtist
+                        ? null
+                        : _CollectionItemWidget.subtitleOf(context, item),
+                    explicit: item.explicit == true,
+                    textAlign: textAlign,
+                  )
+                else ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    item.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: textAlign,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                // Artist cards need no repeated artist-name subtitle.
+                if (!desktopMornye && !(mornye && isArtist)) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    _CollectionItemWidget.subtitleOf(context, item),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: textAlign,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),

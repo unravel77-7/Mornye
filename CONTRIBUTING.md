@@ -45,6 +45,14 @@ exact Flutter version declared in `.fvmrc` and replace `fvm flutter` with
 
 2. Install the pinned Flutter SDK and Dart dependencies:
 
+   For Linux or Windows desktop builds, check `patches/flutter` for a
+   `<version>-desktop-engine.version` file matching `.fvmrc`. When there is
+   one, set `FLUTTER_PREBUILT_ENGINE_VERSION` to its revision in the build
+   shell first, and Flutter downloads that engine of the stable branch with
+   desktop fixes the pinned release lacks. The pinned Flutter 3.50.3 needs
+   none: it already has the Wayland synchronization and Windows D3D11 locking
+   fixes.
+
    ```bash
    fvm install
    fvm dart scripts/prepare_flutter_sdk.dart

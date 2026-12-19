@@ -3,17 +3,72 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/l10n/l10n.dart';
+import 'package:mornye/models/album_track_order.dart';
 import 'package:mornye/providers/settings_provider.dart';
+import 'package:mornye/utils/adaptive_layout.dart';
 import 'package:mornye/utils/audio_quality_badge_policy.dart';
 import 'package:mornye/theme/app_tokens.dart';
+import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/animation_utils.dart';
 import 'package:mornye/widgets/app_icon_button.dart';
+import 'package:mornye/widgets/desktop/context_menu.dart';
+import 'package:mornye/widgets/disc_separator_chip.dart';
 import 'package:mornye/widgets/queue_swipe.dart';
 import 'package:mornye/widgets/song_row_tap.dart';
 import 'package:mornye/widgets/track_card.dart';
 
+/// One lazy list for the entire album. A separate sliver per disc would
+/// lay out every disc's first song even when the disc is far off screen.
+Widget buildLibraryAlbumTrackList<T>(
+  BuildContext context, {
+  required AlbumTrackOrder<T> order,
+  required String Function(T) id,
+  required int? Function(T) discNumber,
+  required Widget Function(BuildContext, T, int) itemBuilder,
+  bool animate = true,
+}) {
+  final tracks = order.tracks;
+  // A custom or ranked order is one run, even across disc boundaries.
+  final grouped = order.discGroups.length > 1;
+  int? discAt(int index) => grouped ? discNumber(tracks[index]) ?? 1 : null;
+  return SliverPadding(
+    padding: EdgeInsets.symmetric(
+      horizontal: wideListInset(context),
+    ).copyWith(top: grouped ? 0 : collectionRunTopGap(context)),
+    sliver: SliverList.builder(
+      itemCount: tracks.length,
+      itemBuilder: (context, index) {
+        final track = tracks[index];
+        final disc = discAt(index);
+        final first = index == 0 || discAt(index - 1) != disc;
+        final row = TrackCardSegment(
+          key: ValueKey(id(track)),
+          first: first,
+          last: index == tracks.length - 1 || discAt(index + 1) != disc,
+          child: StaggeredListItem(
+            index: index,
+            animate: animate,
+            child: itemBuilder(context, track, index),
+          ),
+        );
+        if (!first || disc == null) return row;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DiscSeparatorChip(discNumber: disc),
+            row,
+          ],
+        );
+      },
+    ),
+  );
+}
+
 /// Album-style track row: track number, title/subtitle, and a trailing play
 /// button that's hidden once selection mode is active. The Library song tap
-/// setting can swap the tap and the button (see [songRowTap]).
+/// setting can swap the tap and the button (see [songRowTap]). A Mornye phone
+/// or tablet given [onMore] shows a More glyph there instead, as the reference
+/// phone's album rows do; the tap keeps the setting.
 ///
 /// A thin arrangement over [TrackCard]; the container, selection tick, padding
 /// and typography all come from there.
@@ -36,7 +91,15 @@ class AlbumTrackTile extends ConsumerWidget {
     this.isCurrent = false,
     this.isPlaying = false,
     this.queueSwipe,
+    this.albumArtist,
+    this.onMore,
   });
+
+  /// The album's artist: a row with [onMore] names only other artists.
+  final String? albumArtist;
+
+  /// Opens the song's menu from its More glyph.
+  final void Function(BuildContext button)? onMore;
 
   final int? trackNumber;
   final String trackName;
@@ -69,8 +132,11 @@ class AlbumTrackTile extends ConsumerWidget {
         (s) => (s.showAlbumTrackFormat, s.albumTrackTime),
       ),
     );
+    final onMore = context.isMornye && !isDesktopPlatform ? this.onMore : null;
     final credit = albumTrackCredit(
-      artist,
+      onMore != null && albumRowOmitsArtist(context, artist, albumArtist)
+          ? ''
+          : artist,
       showFormat
           ? libraryTrackFileFormat(format, filePath, fileName: fileName)
           : null,
@@ -101,12 +167,53 @@ class AlbumTrackTile extends ConsumerWidget {
       subtitle: credit.isEmpty
           ? null
           : Text(credit, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: SongRowButton(
-        playButton: AlbumTrackPlayButton(isPlaying: isPlaying, onPlay: onPlay),
-        onOpenDetails: onOpen,
-      ),
+      trailing: onMore != null
+          ? Builder(
+              builder: (button) => AppIconButton(
+                tooltip: MaterialLocalizations.of(button).showMenuTooltip,
+                icon: Icon(
+                  CupertinoIcons.ellipsis,
+                  size: 18,
+                  color: Theme.of(button).colorScheme.onSurfaceVariant,
+                ),
+                onPressed: () => onMore(button),
+              ),
+            )
+          : SongRowButton(
+              playButton: AlbumTrackPlayButton(
+                isPlaying: isPlaying,
+                onPlay: onPlay,
+              ),
+              onOpenDetails: onOpen,
+            ),
     );
   }
+}
+
+/// Opens a row's More menu under [button]: [groups] with Play, or Pause
+/// while the row plays, first.
+void showAlbumRowMenu(
+  BuildContext button, {
+  required bool isPlaying,
+  required VoidCallback onPlay,
+  required List<List<ContextMenuAction>> groups,
+}) {
+  final position = contextMenuPositionBelow(button);
+  if (position == null) return;
+  final play = ContextMenuAction(
+    icon: isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+    label: isPlaying ? button.l10n.actionPause : button.l10n.trackMetadataPlay,
+    onSelected: onPlay,
+  );
+  showContextMenu(
+    button,
+    position: position,
+    origin: contextMenuOriginOf(button),
+    groups: [
+      [play, if (groups.isNotEmpty) ...groups.first],
+      ...groups.skip(1),
+    ],
+  );
 }
 
 /// The play or pause button at the end of an album track row.

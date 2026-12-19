@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart' show PredictiveBackEvent;
 import 'package:material_ui/material_ui.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
+import 'package:mornye/routes/mornye_zoom_route.dart';
 import 'package:mornye/theme/app_motion.dart';
 import 'package:mornye/theme/mornye_theme.dart';
 
@@ -24,16 +25,42 @@ class SteadyPageRoute<T> extends MaterialPageRoute<T> with SteadyStartRoute<T> {
   });
 }
 
+/// On low-end Android phones, drawing a scaled card, player or tab directly avoids
+/// the extra full-screen render target needed to filter it as a picture.
+class PageScalePolicy extends InheritedWidget {
+  const PageScalePolicy({
+    super.key,
+    required this.lowEnd,
+    required super.child,
+  });
+
+  final bool lowEnd;
+
+  static bool _lowEndOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<PageScalePolicy>()?.lowEnd ??
+      false;
+
+  /// Scale live content directly when a full-screen filter is too costly.
+  static FilterQuality? filterFor(BuildContext context) =>
+      _lowEndOf(context) ? null : FilterQuality.low;
+
+  @override
+  bool updateShouldNotify(PageScalePolicy oldWidget) =>
+      lowEnd != oldWidget.lowEnd;
+}
+
 /// A scale that moves its child as a picture. Text at a new size every frame
-/// is drawn again glyph by glyph, which costs the raster thread its frames;
-/// at rest, a scale of one, the child is drawn as itself.
+/// is drawn again glyph by glyph, which costs the raster thread its frames.
+/// At rest, a scale of one, the child is drawn as itself.
 class PictureScaleTransition extends AnimatedWidget {
   const PictureScaleTransition({
     super.key,
     required Animation<double> scale,
+    this.filterQuality = FilterQuality.low,
     this.child,
   }) : super(listenable: scale);
 
+  final FilterQuality? filterQuality;
   final Widget? child;
 
   @override
@@ -41,10 +68,68 @@ class PictureScaleTransition extends AnimatedWidget {
     final scale = (listenable as Animation<double>).value;
     return Transform.scale(
       scale: scale,
-      filterQuality: scale == 1 ? null : FilterQuality.low,
+      filterQuality: scale == 1 ? null : filterQuality,
       child: child,
     );
   }
+}
+
+/// The two halves of a Material tab switch share the shell's flat background.
+/// Fading that color over the live page gives the same mix as fading the page
+/// over the color, without blending a second full-size layer on a small GPU.
+class MaterialTabTransition extends StatelessWidget {
+  const MaterialTabTransition({
+    super.key,
+    required this.opacity,
+    required this.scale,
+    required this.child,
+  });
+
+  final Animation<double> opacity;
+  final Animation<double> scale;
+  final Widget child;
+
+  // Keep the zero-alpha paint and semantics cut-off of FadeTransition.
+  static final _visible = CurveTween(curve: const Threshold(0.5 / 255));
+
+  @override
+  Widget build(BuildContext context) {
+    final background = Theme.of(context).scaffoldBackgroundColor;
+    final direct = PageScalePolicy._lowEndOf(context) && background.a == 1;
+    return FadeTransition(
+      opacity: direct ? opacity.drive(_visible) : opacity,
+      child: CustomPaint(
+        foregroundPainter: direct ? _TabFadePainter(opacity, background) : null,
+        child: PictureScaleTransition(
+          scale: scale,
+          filterQuality: direct ? null : FilterQuality.low,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _TabFadePainter extends CustomPainter {
+  _TabFadePainter(this.opacity, this.color) : super(repaint: opacity);
+
+  final Animation<double> opacity;
+  final Color color;
+  final _paint = Paint();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final alpha = 1 - opacity.value;
+    if (alpha <= 0) return;
+    canvas.drawRect(
+      Offset.zero & size,
+      _paint..color = color.withValues(alpha: alpha),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_TabFadePainter old) =>
+      old.opacity != opacity || old.color != color;
 }
 
 /// Material page transitions: Android phones push a solid page and pop it as
@@ -425,8 +510,9 @@ class _PhonePageTransitionState extends State<_PhonePageTransition> {
 /// would ride off with the page instead of going back to its row.
 bool heroFollowsBackSwipe(BuildContext context) => !context.isMornye;
 
-/// Lets a Material phone page follow the system back swipe: the swipe seeks
-/// the page's own pop, and letting go finishes it or puts the page back.
+/// Lets a Material phone page, or a page zoomed out of a card, follow the
+/// system back swipe: the swipe seeks the page's own pop, and letting go
+/// finishes it or puts the page back.
 ///
 /// One observer for the app, given the navigators a back press pops from in
 /// order, so the swipe reaches the route a press would (flutter#152323).
@@ -451,7 +537,8 @@ class PageBackSwipe with WidgetsBindingObserver {
         continue;
       }
       return route is PageRoute &&
-              MaterialPhonePageTransitionsBuilder.moves(route) &&
+              (MaterialPhonePageTransitionsBuilder.moves(route) ||
+                  route is MornyeZoomPageRoute) &&
               route.popGestureEnabled
           ? route
           : null;
@@ -459,23 +546,23 @@ class PageBackSwipe with WidgetsBindingObserver {
     return null;
   }
 
+  double _value(PageRoute<dynamic> page, double progress) =>
+      page is MornyeZoomPageRoute
+      ? MornyeZoomPageRoute.backSwipeValue(progress)
+      : MaterialPhonePageTransitionsBuilder.backSwipeValue(progress);
+
   @override
   bool handleStartBackGesture(PredictiveBackEvent backEvent) {
-    _page = backEvent.isButtonEvent ? null : _target();
-    _page?.handleStartBackGesture(
-      progress: MaterialPhonePageTransitionsBuilder.backSwipeValue(
-        backEvent.progress,
-      ),
-    );
-    return _page != null;
+    final page = _page = backEvent.isButtonEvent ? null : _target();
+    page?.handleStartBackGesture(progress: _value(page, backEvent.progress));
+    return page != null;
   }
 
   @override
   void handleUpdateBackGestureProgress(PredictiveBackEvent backEvent) {
-    _page?.handleUpdateBackGestureProgress(
-      progress: MaterialPhonePageTransitionsBuilder.backSwipeValue(
-        backEvent.progress,
-      ),
+    final page = _page;
+    page?.handleUpdateBackGestureProgress(
+      progress: _value(page, backEvent.progress),
     );
   }
 
@@ -486,6 +573,11 @@ class PageBackSwipe with WidgetsBindingObserver {
     if (page == null) return;
     if (!page.isCurrent) {
       page.handleCancelBackGesture();
+      return;
+    }
+    // A zooming page closes itself onto its card.
+    if (page is MornyeZoomPageRoute) {
+      page.handleCommitBackGesture();
       return;
     }
     // Popped inside the gesture, the page leaves from where the finger
@@ -520,9 +612,7 @@ class _LeavingCard extends AnimatedWidget {
       child: Transform.scale(
         scale:
             1 - (1 - MaterialPhonePageTransitionsBuilder._cardScale) * drawnIn,
-        // Scaled as a picture: text at a new size every frame is drawn
-        // again glyph by glyph, which costs the raster thread its frames.
-        filterQuality: drawnIn > 0 ? FilterQuality.low : null,
+        filterQuality: drawnIn > 0 ? PageScalePolicy.filterFor(context) : null,
         // Always in the tree, so the page keeps its state when it leaves.
         child: ClipRRect(
           clipBehavior: drawnIn > 0 ? Clip.antiAlias : Clip.none,

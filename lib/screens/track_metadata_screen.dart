@@ -92,10 +92,19 @@ import 'package:mornye/widgets/album_detail_header.dart'
         HeaderCircleButton,
         HeaderFilledButton;
 import 'package:mornye/widgets/desktop/context_menu.dart';
+import 'package:mornye/widgets/desktop/desktop_info_section.dart';
+import 'package:mornye/widgets/desktop/desktop_link_transfer_actions.dart';
+import 'package:mornye/widgets/desktop/desktop_page_controls.dart'
+    show DesktopHairline;
+import 'package:mornye/widgets/desktop/desktop_push_button.dart';
+import 'package:mornye/widgets/desktop/desktop_sheet_controls.dart'
+    show DesktopSheetButtons;
+import 'package:mornye/widgets/desktop/track_table.dart' show TrackTableLayout;
+import 'package:mornye/widgets/settings_form.dart' show SettingsFormPushButton;
 import 'package:mornye/utils/reveal_in_file_manager.dart';
 import 'package:mornye/widgets/desktop/reveal_action.dart';
 import 'package:mornye/widgets/desktop/detail_header.dart'
-    show desktopDetailSubtitleStyle;
+    show desktopDetailBottomInset, desktopDetailSubtitleStyle;
 import 'package:mornye/widgets/error_card.dart';
 import 'package:mornye/widgets/expressive_button_group.dart';
 import 'package:mornye/widgets/link/link_actions.dart';
@@ -110,6 +119,7 @@ import 'package:mornye/widgets/audio_quality_badges.dart' show ExplicitBadge;
 import 'package:mornye/widgets/hires_check_card.dart';
 import 'package:mornye/widgets/batch_convert_sheet.dart';
 import 'package:mornye/widgets/cached_cover_image.dart';
+import 'package:mornye/widgets/cover_viewer.dart';
 import 'package:mornye/widgets/open_on_platform_sheet.dart';
 import 'package:mornye/widgets/metadata_barcode.dart';
 import 'package:mornye/widgets/scroll_edge_fade.dart';
@@ -505,7 +515,8 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
       final needsDuration =
           resolvedDuration != null &&
           resolvedDuration > 0 &&
-          (duration == null || duration == 0);
+          resolvedDuration != duration &&
+          (metadata['duration_estimated'] != true || (duration ?? 0) == 0);
 
       // Resolve label/copyright from file when the model doesn't carry them
       // (e.g. local library items, or download history items without these fields).
@@ -850,7 +861,6 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final bottomInset = context.navBarBottomInset;
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -861,18 +871,37 @@ class _TrackMetadataScreenState extends ConsumerState<TrackMetadataScreen>
           slivers: [
             ..._buildHeader(context, colorScheme),
             SliverToBoxAdapter(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: _trackMetadataContentMaxWidth(
-                      MediaQuery.sizeOf(context).width,
+              child: desktopInfoLayout(context)
+                  // Lined up with the header's cover, as the album pages'
+                  // song lists are.
+                  ? Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal:
+                            wideListInset(context) +
+                            TrackTableLayout.albumListInset,
+                      ),
+                      child: _buildAnimatedTrackContent(
+                        context,
+                        ref,
+                        colorScheme,
+                      ),
+                    )
+                  : Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: _trackMetadataContentMaxWidth(
+                            MediaQuery.sizeOf(context).width,
+                          ),
+                        ),
+                        child: _buildAnimatedTrackContent(
+                          context,
+                          ref,
+                          colorScheme,
+                        ),
+                      ),
                     ),
-                  ),
-                  child: _buildAnimatedTrackContent(context, ref, colorScheme),
-                ),
-              ),
             ),
-            SliverToBoxAdapter(child: SizedBox(height: bottomInset)),
+            const NavBarSliverSpacer(),
           ],
         ),
       ),

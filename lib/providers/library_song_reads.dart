@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mornye/models/album_track_order.dart';
 import 'package:mornye/models/unified_library_item.dart';
 import 'package:mornye/providers/download_history_provider.dart';
 import 'package:mornye/providers/local_library_provider.dart';
@@ -26,6 +27,7 @@ Future<List<UnifiedLibraryItem>> readLibrarySongs({
   required bool includeLocal,
   List<String>? genreTags,
   String? creditedArtist,
+  String? albumKey,
 }) async {
   const pageSize = 1000;
   final songs = <UnifiedLibraryItem>[];
@@ -34,6 +36,7 @@ Future<List<UnifiedLibraryItem>> readLibrarySongs({
     final page = await LibraryDatabase.instance.getQueueTrackPageResult(
       QueueLibraryDbQuery(
         genreTags: genreTags,
+        albumKey: albumKey,
         creditedArtist: creditedArtist,
         sortMode: 'a-z',
         includeLocal: includeLocal,
@@ -43,24 +46,25 @@ Future<List<UnifiedLibraryItem>> readLibrarySongs({
       ),
     );
     for (final row in page.rows) {
-      final json = Map<String, dynamic>.from(row['item'] as Map);
-      switch (row['source']) {
-        case 'local':
-          songs.add(
-            UnifiedLibraryItem.fromLocalLibrary(
-              LocalLibraryItem.fromJson(json),
-            ),
-          );
-        case 'downloaded':
-          songs.add(
-            UnifiedLibraryItem.fromDownloadHistory(
-              DownloadHistoryItem.fromJson(json),
-            ),
-          );
-      }
+      final song = UnifiedLibraryItem.fromQueueRow(row);
+      if (song != null) songs.add(song);
     }
     if (page.rows.length < pageSize || page.nextCursor == null) break;
     cursor = page.nextCursor;
   }
-  return songs;
+  if (albumKey == null) return songs;
+  return AlbumTrackOrder(
+    songs,
+    discNumber: (song) =>
+        song.localItem?.discNumber ?? song.historyItem?.discNumber,
+    trackNumber: (song) =>
+        song.localItem?.trackNumber ?? song.historyItem?.trackNumber,
+    trackName: (song) => song.trackName,
+  ).tracks;
 }
+
+final libraryAlbumSongsProvider = FutureProvider.autoDispose
+    .family<List<UnifiedLibraryItem>, String>(
+      (ref, key) =>
+          readLibrarySongs(includeLocal: watchLibrarySongs(ref), albumKey: key),
+    );

@@ -20,6 +20,8 @@ bool looksLikeFeedLink(String text) {
   if (value.contains(' ')) return false;
   return value.startsWith('http://') ||
       value.startsWith('https://') ||
+      value.startsWith('spotify:show:') ||
+      value.startsWith('spotify:episode:') ||
       value.startsWith('feed:') ||
       value.startsWith('pcast:') ||
       value.startsWith('itpc:') ||
@@ -58,6 +60,11 @@ String podcastDateLabel(BuildContext context, DateTime date, {DateTime? now}) {
 /// Plain words for why a feed could not be read.
 String podcastFeedErrorText(BuildContext context, Object? error) {
   final l10n = context.l10n;
+  if (error is PodcastShowWithoutFeed) {
+    return error.episodeMissing
+        ? l10n.podcastEpisodeNotFound
+        : l10n.podcastNoPublicFeed;
+  }
   if (error is! PodcastFeedException) return l10n.podcastFeedErrorNetwork;
   return switch (error.kind) {
     PodcastFeedError.invalidUrl => l10n.podcastFeedErrorInvalidUrl,
@@ -165,16 +172,24 @@ class PodcastSectionTitle extends StatelessWidget {
     required this.title,
     required this.inset,
     this.onShowAll,
+    this.first = false,
   });
 
   final String title;
   final double inset;
   final VoidCallback? onShowAll;
 
+  /// See [RadioSectionHeading.first].
+  final bool first;
+
   // One heading for the three pages of the Radio tab.
   @override
-  Widget build(BuildContext context) =>
-      RadioSectionHeading(title: title, inset: inset, onShowAll: onShowAll);
+  Widget build(BuildContext context) => RadioSectionHeading(
+    title: title,
+    inset: inset,
+    onShowAll: onShowAll,
+    first: first,
+  );
 }
 
 /// The inset of the Podcasts page's titles and rows from the screen edge.

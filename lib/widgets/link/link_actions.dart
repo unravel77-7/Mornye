@@ -52,21 +52,26 @@ void _failed(BuildContext context, LinkClientApi client, Object error) {
 
 /// "Play on (desktop)": moves this phone's queue to the desktop, which then
 /// plays in the phone's place.
-Future<void> linkPlayOnDesktop(BuildContext context, WidgetRef ref) async {
+Future<void> linkPlayOnDesktop(
+  BuildContext context,
+  WidgetRef ref, {
+  String? target,
+}) async {
   final handoff = ref.read(linkHandoffProvider);
   if (handoff == null) return;
-  final target = ref.read(linkPlaysOnDesktopProvider.notifier);
+  final playback = ref.read(linkPlaysOnDesktopProvider.notifier);
   final name = linkDesktopName(handoff.client);
   var sending = false;
   try {
     final result = await handoff.playOnDesktop(
+      target: target,
       onSending: (_, _) {
         if (sending || !context.mounted) return;
         sending = true;
         _notify(context, context.l10n.linkHandoffSending(name));
       },
     );
-    if (result != null && result.started) target.set(true);
+    if (result != null && result.started) playback.set(true);
     if (!context.mounted) return;
     if (sending) ScaffoldMessenger.of(context).hideCurrentSnackBar();
     final l10n = context.l10n;
@@ -91,13 +96,17 @@ Future<void> linkPlayOnDesktop(BuildContext context, WidgetRef ref) async {
 }
 
 /// "Continue on this phone": takes over what the desktop plays.
-Future<void> linkContinueOnPhone(BuildContext context, WidgetRef ref) async {
+Future<void> linkContinueOnPhone(
+  BuildContext context,
+  WidgetRef ref, {
+  String? target,
+}) async {
   final handoff = ref.read(linkHandoffProvider);
   if (handoff == null) return;
-  final target = ref.read(linkPlaysOnDesktopProvider.notifier);
+  final playback = ref.read(linkPlaysOnDesktopProvider.notifier);
   try {
-    final result = await handoff.continueOnPhone();
-    if (result.started) target.set(false);
+    final result = await handoff.continueOnPhone(target: target);
+    if (result.started) playback.set(false);
     if (!context.mounted) return;
     final l10n = context.l10n;
     if (!result.started) {
@@ -367,17 +376,16 @@ List<UnifiedLibraryItem> linkPhoneSongItemsOf(
 IconData linkSendToHostIcon(LinkClientApi client) =>
     client.server.isPhone ? Icons.send_to_mobile : Icons.computer;
 
-/// The app bar actions of a Library album: "Send to (desktop)" when [items]
-/// hold this phone's own songs and "Save to this phone" when they hold the
-/// paired desktop's, while that desktop is connected. Empty otherwise. Call
-/// it in a build: it watches the connection.
+/// Offer to send the phone's songs or save the desktop's songs. Watch the
+/// connection during build, but resolve the album only while connected.
 List<ContextMenuAction> linkTransferActions(
   BuildContext context,
   WidgetRef ref,
-  List<UnifiedLibraryItem> items,
+  List<UnifiedLibraryItem> Function() albumItems,
 ) {
   final client = ref.watch(linkPhoneClientProvider);
   if (client == null || !_watchConnected(ref)) return const [];
+  final items = albumItems();
   final phoneSongs = linkPhoneSongItemsOf(items);
   final desktopSongs = linkOfflineSongs([
     for (final item in items) ?item.localItem,

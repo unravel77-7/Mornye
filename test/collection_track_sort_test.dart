@@ -17,6 +17,8 @@ import 'package:mornye/theme/mornye_theme.dart';
 import 'package:mornye/utils/desktop_platform.dart';
 import 'package:mornye/widgets/collection_reorder_sliver.dart';
 import 'package:mornye/widgets/desktop/track_list_table.dart';
+import 'package:mornye/widgets/in_library_badge.dart';
+import 'package:mornye/widgets/track_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fixed_settings.dart';
@@ -118,6 +120,7 @@ Future<void> _open(
   bool desktop = false,
   bool mornye = false,
   LibraryTracksFolderMode mode = LibraryTracksFolderMode.playlist,
+  Provider<bool>? downloaded,
 }) async {
   debugDesktopPlatformOverride = desktop;
   tester.view.physicalSize = desktop
@@ -134,7 +137,12 @@ Future<void> _open(
         localLibraryProvider.overrideWith(_Library.new),
         downloadHistoryProvider.overrideWith(_History.new),
         downloadHistoryVisibleBatchExistsProvider.overrideWith(
-          (ref, request) => const {},
+          (ref, request) => downloaded != null && ref.watch(downloaded)
+              ? {
+                  for (final track in request.tracks)
+                    if (track.trackName == 'Zebra') track.lookupKey,
+                }
+              : const {},
         ),
         localLibraryCoverProvider.overrideWith((ref, request) async => null),
         localLibraryFirstCoverProvider.overrideWith(
@@ -223,6 +231,19 @@ void main() {
     expect(_keys(_entries), ['a', 'b', 'c']);
   });
 
+  test('a song numbered 0 has no number and follows the numbered ones', () {
+    final album = [
+      _entry('x', 'Intro', 'One', 'Album', 1, number: 0),
+      _entry('y', 'Second', 'One', 'Album', 2, number: 2),
+      _entry('z', 'First', 'One', 'Album', 3, number: 1),
+    ];
+    expect(_keys(sortCollectionEntries(album, CollectionTrackSort.album)), [
+      'z',
+      'y',
+      'x',
+    ]);
+  });
+
   test('the release date sort keeps albums whole, newest first and '
       'undated last', () {
     List<String> sorted(CollectionTrackSort sort) =>
@@ -241,6 +262,40 @@ void main() {
       'f',
     ]);
   });
+
+  for (final mode in LibraryTracksFolderMode.values) {
+    testWidgets('history updates just the sorted ${mode.name} song', (
+      tester,
+    ) async {
+      var hasFile = false;
+      final downloaded = Provider<bool>((_) => hasFile);
+      await _open(tester, mode: mode, downloaded: downloaded);
+      await _pick(tester, 'Title (A-Z)');
+      expect(_shown(tester).last, 'Zebra');
+      final page = find.byType(LibraryTracksFolderScreen);
+      final container = ProviderScope.containerOf(tester.element(page));
+      final rebuilt = <String>[];
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        final widget = element.widget;
+        if (widget is LibraryTracksFolderScreen) rebuilt.add('page');
+        if (widget is TrackCard) rebuilt.add(widget.title);
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = previous);
+      for (final available in [true, false]) {
+        rebuilt.clear();
+        hasFile = available;
+        container.invalidate(downloaded);
+        await tester.pumpAndSettle();
+        expect(rebuilt, ['Zebra']);
+        expect(
+          find.byType(InLibraryBadge),
+          available ? findsOneWidget : findsNothing,
+        );
+      }
+    });
+  }
 
   for (final desktop in [false, true]) {
     for (final mornye in [false, true]) {
@@ -324,4 +379,43 @@ void main() {
     expect(findByTooltip('Sort Songs'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  for (final mornye in [false, true]) {
+    testWidgets('a playlist header on a computer, Mornye=$mornye', (
+      tester,
+    ) async {
+      await _open(tester, desktop: true, mornye: mornye);
+      double x(Finder finder) => tester.getCenter(finder).dx;
+      final shuffle = x(find.byKey(const ValueKey('collection-shuffle')));
+      final play = x(find.text('Play'));
+      final download = x(find.byKey(const ValueKey('collection-download-all')));
+      final toolbarTitle = tester.widget<AnimatedOpacity>(
+        find
+            .ancestor(
+              of: find.text('My mix'),
+              matching: find.byType(AnimatedOpacity),
+            )
+            .first,
+      );
+      if (mornye) {
+        // As on an album page: Shuffle, Play, then Download All, from the
+        // title's edge, and no second title in the toolbar.
+        expect(shuffle, lessThan(play));
+        expect(play, lessThan(download));
+        expect(
+          tester
+              .getTopLeft(find.byKey(const ValueKey('collection-shuffle')))
+              .dx,
+          tester.getTopLeft(find.text('My mix').last).dx,
+        );
+        expect(toolbarTitle.opacity, 0);
+        expect(tester.getSize(findByTooltip('Back')), const Size(36, 36));
+      } else {
+        expect(download, lessThan(play));
+        expect(play, lessThan(shuffle));
+        expect(toolbarTitle.opacity, 1);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
 }

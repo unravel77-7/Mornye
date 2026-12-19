@@ -100,6 +100,16 @@ class _MusicAutoMix {
       ? 'unavailable'
       : '${grid.bpm.toStringAsFixed(2)} BPM/${grid.confidence.toStringAsFixed(3)} confidence';
 
+  /// The engine under [deck], by name: release builds obfuscate type names.
+  static String _engineName(PlaybackDeck deck) => switch (deck) {
+    ClipPlaybackDeck(:final inner) => _engineName(inner),
+    SwitchingPlaybackDeck(:final activeDeck) => _engineName(activeDeck),
+    AudioplayersPlaybackDeck() => 'audioplayers',
+    Media3PlaybackDeck() => 'media3',
+    MediaKitPlaybackDeck() => 'mpv',
+    _ => 'other',
+  };
+
   Set<String> get pinnedPaths => {
     ..._mixPins,
     for (final paths in _preparationPins.values) ...paths,
@@ -128,6 +138,17 @@ class _MusicAutoMix {
   /// A crossfade is audible: the incoming song already counts as current.
   bool get crossfading => _fadeTimer != null;
 
+  /// The next song continues the current one's album and albums play
+  /// straight: that boundary is left to gapless or the ordinary transition.
+  bool get playsAlbumStraight {
+    final index = handler._index;
+    final media = handler._media;
+    return handler._settings.autoMixAlbumsStraight &&
+        index >= 0 &&
+        index + 1 < media.length &&
+        continuesAlbum(media[index], media[index + 1]);
+  }
+
   static bool _isUrl(String path) =>
       const {'http', 'https'}.contains(Uri.tryParse(path)?.scheme);
 
@@ -135,7 +156,8 @@ class _MusicAutoMix {
       generation == _generation &&
       _canMix &&
       _playGeneration == handler._playRequestGeneration &&
-      _queueRevision == handler._sessionQueueRevision;
+      _queueRevision == handler._sessionQueueRevision &&
+      !playsAlbumStraight;
 
   /// Whether [onPosition] would act on a position near [estimate]: a planned
   /// mix times its start from every position, and a song not yet planned
@@ -147,7 +169,7 @@ class _MusicAutoMix {
       return false;
     }
     if (_plan != null) return true;
-    if (_preparing) return false;
+    if (_preparing || playsAlbumStraight) return false;
     final duration = handler.mediaItem.value?.duration;
     return duration != null &&
         duration >= const Duration(seconds: 20) &&
@@ -181,7 +203,9 @@ class _MusicAutoMix {
       });
       return;
     }
-    if (_preparing) return;
+    // Decided before any analysis, so the analyzer, renderer and phase lock
+    // never start for this boundary.
+    if (_preparing || playsAlbumStraight) return;
     final duration = handler.mediaItem.value?.duration;
     if (duration == null ||
         duration < const Duration(seconds: 20) ||
@@ -221,6 +245,9 @@ class _MusicAutoMix {
       // Only songs mix: a station has no end, and an episode or audiobook
       // file is heard to its last word.
       if (!current.kind.isSong || !next.kind.isSong) return;
+      // Both decks play at one speed and pitch; a song keeping another
+      // starts on its own after the ordinary transition.
+      if (!handler._sameTempo(current, next)) return;
       final currentPath = await handler._formats.resolve(current);
       if (currentPath == null || !_current(generation)) return;
       pins.add(currentPath);
@@ -235,9 +262,7 @@ class _MusicAutoMix {
         'music-mix-$generation-${DateTime.now().microsecondsSinceEpoch}',
       );
       handler._listenToPlayer(deck);
-      if (deck is Media3EngineDeck) {
-        deck.rememberDolbyFormat(nextPath, next.format);
-      }
+      _rememberSourceFormat(deck, nextPath, next);
       await deck.configureOutput();
       await deck.setVolume(0);
       if (!_current(generation)) return;
@@ -322,7 +347,8 @@ class _MusicAutoMix {
         'rate=${plan.rate.toStringAsFixed(3)}, '
         'fallback=${plan.fallbackReason?.name ?? 'none'}, '
         'assisted=${plan.assisted}, '
-        'outro=${_beatSummary(outro)}, intro=${_beatSummary(intro)})',
+        'outro=${_beatSummary(outro)}, intro=${_beatSummary(intro)}, '
+        'formats=${current.format ?? 'unknown'}->${next.format ?? 'unknown'})',
       );
       final position = await handler._player.getCurrentPosition();
       if (position != null && _current(generation)) onPosition(position);
@@ -482,7 +508,7 @@ class _MusicAutoMix {
       rate = plan.rate;
       handler._runtime.personalization.begin(_learningTrack(next));
       handler._playbackInstance++;
-      handler.mediaItem.add(
+      handler._covers.publish(
         handler
             ._toMediaItem(
               next,
@@ -529,6 +555,7 @@ class _MusicAutoMix {
               elapsed,
               transition,
               fadeDuration: fadeDuration,
+              limitSummedGain: playbackEqualizer.value.enabled,
             );
             final dry = _effectDry;
             final progress = (clock.elapsedMicroseconds / 240000).clamp(
@@ -635,13 +662,20 @@ class _MusicAutoMix {
     Duration tolerance = const Duration(milliseconds: 50),
   }) async {
     for (var attempt = 0; attempt < 3; attempt++) {
+      final readClock = autoMixStopwatch()..start();
       final effectPosition = await effect.getCurrentPosition();
       final livePosition = await live.getCurrentPosition();
       if (!_current(generation)) return false;
       if (effectPosition == null || livePosition == null) return false;
+      // Both decoders keep playing while their native position replies are
+      // in flight. Close readings can still refer to different instants.
+      final uncertainty = _songTime(readClock.elapsed);
+      if (uncertainty >= tolerance) return false;
       final target = livePosition - plan.start;
-      if ((target - effectPosition).abs() <= tolerance) return true;
       if (target.isNegative) return false;
+      if ((target - effectPosition).abs() + uncertainty <= tolerance) {
+        return true;
+      }
       await effect.seek(target);
       if (!_current(generation)) return false;
       if (await _waitForProgress(effect, target, generation) == null) {
@@ -667,29 +701,43 @@ class _MusicAutoMix {
   }) async {
     var current = position;
     var lead = Duration.zero;
+    // Per try: the error, how long the three reads took and the seek's wait.
+    final errors = <int>[], reads = <int>[], seeks = <int>[];
+    String trace() =>
+        'tries=${errors.join('/')}ms, reads=${reads.join('/')}ms, '
+        'seeks=${seeks.join('/')}ms, '
+        'engines=${_engineName(outgoing)}->${_engineName(incoming)}';
     for (var attempt = 0; attempt <= 3; attempt++) {
       final before = await outgoing.getCurrentPosition();
       final incomingPosition = await incoming.getCurrentPosition();
       final after = await outgoing.getCurrentPosition();
       if (!_current(generation)) return null;
       if (before == null || incomingPosition == null || after == null) {
+        _log.w('AutoMix alignment got no position (${trace()})');
         return (position: current, aligned: false);
       }
+      reads.add((after - before).inMilliseconds);
       if (after < before ||
           after - before > _songTime(const Duration(milliseconds: 80))) {
+        _log.w('AutoMix alignment reads were too slow (${trace()})');
         return (position: incomingPosition, aligned: false);
       }
       // The incoming reading falls between the two outgoing readings.
       final elapsed = (before + after) ~/ 2 - plan.start;
       final target = plan.incomingStart + elapsed * plan.rate;
       final error = target - incomingPosition;
+      errors.add(error.inMilliseconds);
       if (error.abs() <= tolerance) {
-        _log.d('AutoMix alignment verified: error=${error.inMilliseconds}ms');
+        _log.d(
+          'AutoMix alignment verified: error=${error.inMilliseconds}ms '
+          '(${trace()})',
+        );
         return (position: incomingPosition, aligned: true);
       }
       if (attempt == 3) {
         _log.w(
-          'AutoMix alignment exceeded tolerance: error=${error.inMilliseconds}ms',
+          'AutoMix alignment exceeded tolerance: '
+          'error=${error.inMilliseconds}ms (${trace()})',
         );
         return (position: incomingPosition, aligned: false);
       }
@@ -697,6 +745,7 @@ class _MusicAutoMix {
       if (attempt > 0) lead += error;
       var destination = target + lead;
       if (destination.isNegative) destination = Duration.zero;
+      final seekClock = autoMixStopwatch()..start();
       await incoming.seek(destination);
       if (!_current(generation)) return null;
       final progressed = await _waitForProgress(
@@ -705,6 +754,7 @@ class _MusicAutoMix {
         generation,
       );
       if (progressed == null) return null;
+      seeks.add(seekClock.elapsedMilliseconds);
       current = progressed;
     }
     return (position: current, aligned: false);
