@@ -132,7 +132,7 @@ internal class HiResPlayback(context: Context, private val emit: (Map<String, An
             val remaining = minOf(data.remaining(), 65536) / frame * frame
             if (remaining <= 0) {
                 pending = null
-                continue
+                return@repeat
             }
             val count = NativeAudio.writeOboe(output, data, data.position(), remaining)
             data.position(data.position() + count)
