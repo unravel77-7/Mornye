@@ -1,7 +1,8 @@
 use super::protocol::{self, Record};
 use crate::manifest::SignedSession;
-use crate::storage::{self, StorageMasterKey};
+use crate::storage::{StorageMasterKey, decrypt, encrypt};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,6 +102,7 @@ pub struct RecordStore {
     config: SignedSession,
     extension_id: String,
     master_key: Option<Arc<StorageMasterKey>>,
+    device: Option<(String, Zeroizing<[u8; 32]>)>,
 }
 
 impl RecordStore {
@@ -133,6 +135,7 @@ impl RecordStore {
             config: config.clone(),
             extension_id: extension_id.trim().to_owned(),
             master_key,
+            device: None,
         })
     }
 
@@ -140,8 +143,53 @@ impl RecordStore {
         &self.path
     }
 
-    /// Call while holding this scope's coordinator lock. Decrypts records
-    /// sealed with the master key and migrates legacy plaintext JSON on read.
+    pub(super) fn has_legacy_identity(&self) -> Result<bool, String> {
+        match self.path.symlink_metadata() {
+            Ok(meta) if meta.is_file() && meta.len() <= 1024 * 1024 => {
+                let raw = Zeroizing::new(
+                    fs::read(&self.path).map_err(|_| "session storage unavailable")?,
+                );
+                let plaintext = if let Some(ciphertext) = raw.strip_prefix(ENCRYPTED_PREFIX) {
+                    let master_key = self
+                        .master_key
+                        .as_ref()
+                        .ok_or("signed session master key unavailable")?;
+                    let key = master_key.derive(&self.extension_id, "signed_session");
+                    decrypt(ciphertext, &key).map_err(|error| error.to_string())?
+                } else {
+                    raw
+                };
+                let record =
+                    Record::decode(&plaintext).map_err(|_| "invalid signed session record")?;
+                if record.install_id.is_empty() {
+                    return Err("missing signed session identity".into());
+                }
+                Ok(true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            _ => Err("invalid signed session file".into()),
+        }
+    }
+
+    pub(super) fn bind_device(&mut self, id: &str, install_id: &str, master: &StorageMasterKey) {
+        // The old filename normalizes the whole URL to lowercase, including
+        // its path. Device providers also need case-sensitive scope and ID.
+        let binding = serde_json::to_vec(&(
+            install_id,
+            id,
+            &self.config.app_version,
+            &self.config.platform,
+        ))
+        .expect("string tuple");
+        let slot = mornye_core::lower_hex(&Sha256::digest(binding));
+        self.path.set_file_name(format!("device-{slot}.enc"));
+        let key = master.derive(&slot, "v2-provider-session");
+        self.device = Some((install_id.to_owned(), key));
+    }
+
+    /// Call while holding this scope's coordinator lock. Decrypts device-bound
+    /// records or records sealed with the master key, and migrates legacy
+    /// plaintext JSON on read.
     pub fn load(&self, hints: &RuntimeHints) -> Result<Record, String> {
         let mut changed = false;
         let mut record = match fs::symlink_metadata(&self.path) {
@@ -151,26 +199,36 @@ impl RecordStore {
                 }
                 let raw =
                     Zeroizing::new(fs::read(&self.path).map_err(|error| error.to_string())?);
-                let plaintext = if let Some(ciphertext) = raw.strip_prefix(ENCRYPTED_PREFIX) {
+                let plaintext = if let Some((_, key)) = &self.device {
+                    decrypt(&raw, key).map_err(|_| "invalid encrypted provider session")?
+                } else if let Some(ciphertext) = raw.strip_prefix(ENCRYPTED_PREFIX) {
                     let master_key = self
                         .master_key
                         .as_ref()
                         .ok_or("signed session master key unavailable")?;
                     let key = master_key.derive(&self.extension_id, "signed_session");
-                    storage::decrypt(ciphertext, &key).map_err(|error| error.to_string())?
+                    decrypt(ciphertext, &key).map_err(|error| error.to_string())?
                 } else {
                     if self.master_key.is_some() {
                         changed = true;
                     }
                     raw
                 };
-                Record::decode(&plaintext)
-                    .map_err(|error| format!("invalid signed session record: {error}"))?
+                Record::decode(&plaintext).map_err(|_| "invalid signed session record")?
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Record::default(),
             Err(error) => return Err(error.to_string()),
         };
-        if record.install_id.trim().is_empty() {
+        if let Some((install_id, _)) = &self.device {
+            if record.install_id.is_empty() {
+                record.install_id.clone_from(install_id);
+                changed = true;
+            } else if record.install_id != *install_id {
+                return Err("provider installation mismatch".into());
+            }
+        } else if record.install_id.starts_with("device-") {
+            return Err("device-bound session requires a verified provider".into());
+        } else if record.install_id.trim().is_empty() {
             record.install_id = hints.get(&self.path).to_owned();
             if record.install_id.is_empty() {
                 record.install_id = protocol::random_hex(16)?;
@@ -189,16 +247,17 @@ impl RecordStore {
     pub fn save(&self, record: &Record) -> Result<(), String> {
         let plaintext =
             Zeroizing::new(serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?);
-        let bytes = if let Some(master_key) = &self.master_key {
+        let bytes = if let Some((_, key)) = &self.device {
+            Zeroizing::new(encrypt(&plaintext, key).map_err(|_| "provider encryption failed")?)
+        } else if let Some(master_key) = &self.master_key {
             let key = master_key.derive(&self.extension_id, "signed_session");
-            let ciphertext =
-                storage::encrypt(&plaintext, &key).map_err(|error| error.to_string())?;
+            let ciphertext = encrypt(&plaintext, &key).map_err(|error| error.to_string())?;
             let mut sealed = Vec::with_capacity(ENCRYPTED_PREFIX.len() + ciphertext.len());
             sealed.extend_from_slice(ENCRYPTED_PREFIX);
             sealed.extend_from_slice(&ciphertext);
-            sealed
+            Zeroizing::new(sealed)
         } else {
-            plaintext.to_vec()
+            plaintext
         };
         crate::storage::atomic_write(&self.path, &bytes).map_err(|error| error.to_string())
     }

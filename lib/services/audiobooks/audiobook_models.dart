@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart';
 String audiobookHash(String value) =>
     sha1.convert(utf8.encode(value)).toString().substring(0, 16);
 
-/// The id of the book whose root source is [rootSource].
 String audiobookIdFor(String rootSource) => 'book:${audiobookHash(rootSource)}';
 
 /// The stable key of a book file: 12 hex digits of the SHA-1 of its
@@ -33,7 +32,6 @@ final _partKeyPattern = RegExp(r'^[0-9a-f]{12}$');
   return (bookId: mediaId.substring(0, split), partKey: key);
 }
 
-/// Where an audiobook folder lives.
 enum AudiobookFolderKind {
   /// A plain file system path (desktop, iOS, Android 9 and older).
   localPath,
@@ -122,11 +120,15 @@ class AudiobookFolder {
 
   static String _lastSegment(String location) {
     final trimmed = location.replaceAll(RegExp(r'[/\\]+$'), '');
-    String decoded;
-    try {
-      decoded = Uri.decodeComponent(trimmed);
-    } on ArgumentError {
-      decoded = trimmed;
+    // Only an address is encoded; a path may hold a literal percent sign.
+    final encoded = trimmed.startsWith(RegExp('(content|network)://'));
+    String decoded = trimmed;
+    if (encoded) {
+      try {
+        decoded = Uri.decodeComponent(trimmed);
+      } on ArgumentError {
+        decoded = trimmed;
+      }
     }
     final name = decoded
         .split(RegExp(r'[/\\:]'))
@@ -279,13 +281,11 @@ class Audiobook {
     (sum, part) => sum + (part.duration ?? Duration.zero),
   );
 
-  /// Whether every part has a known length.
   bool get durationComplete => parts.every((part) => part.duration != null);
 
   /// The 16 hex digits of the id, used for the cover file name.
   String get hash => id.substring('book:'.length);
 
-  /// The queue item id of the part now at [index].
   String partMediaId(int index) => audiobookPartMediaId(id, parts[index].key);
 
   AudiobookPart? partAt(int index) =>
@@ -376,7 +376,6 @@ class Audiobook {
   }
 }
 
-/// A place in a book the listener marked.
 @immutable
 class AudiobookBookmark {
   const AudiobookBookmark({

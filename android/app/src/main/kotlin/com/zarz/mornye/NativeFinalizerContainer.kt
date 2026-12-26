@@ -60,6 +60,16 @@ internal fun NativeDownloadFinalizer.finalizeAutoConversion(
     val bitrate = "${target.bitrateKbps}k"
     var adoptedOutput = false
     try {
+        val codecArguments = when (target.codec) {
+            "opus" -> listOf(
+                "-codec:a", "libopus", "-b:a", bitrate,
+                "-vbr", "on", "-compression_level", "10", "-map", "0:a",
+            )
+            "aac" -> listOf("-codec:a", "aac", "-b:a", bitrate, "-map", "0:a", "-f", "mp4")
+            else -> listOf(
+                "-codec:a", "libmp3lame", "-b:a", bitrate, "-map", "0:a", "-id3v2_version", "3",
+            )
+        }
         val conversion = if (target.isLossless) {
             runFFmpegArguments(
                 NativeFinalizationPolicy.losslessAutoConversionArguments(
@@ -68,24 +78,13 @@ internal fun NativeDownloadFinalizer.finalizeAutoConversion(
                 shouldCancel,
             )
         } else {
-            val arguments = when (target.codec) {
-                "opus" -> arrayOf(
+            runFFmpegArguments(
+                arrayOf(
                     "-v", "error", "-hide_banner", "-i", localInput,
-                    "-codec:a", "libopus", "-b:a", bitrate, "-vbr", "on",
-                    "-compression_level", "10", "-map", "0:a", stagedOutput, "-y",
-                )
-                "aac" -> arrayOf(
-                    "-v", "error", "-hide_banner", "-i", localInput,
-                    "-codec:a", "aac", "-b:a", bitrate, "-map", "0:a",
-                    "-f", "mp4", stagedOutput, "-y",
-                )
-                else -> arrayOf(
-                    "-v", "error", "-hide_banner", "-i", localInput,
-                    "-codec:a", "libmp3lame", "-b:a", bitrate, "-map", "0:a",
-                    "-id3v2_version", "3", stagedOutput, "-y",
-                )
-            }
-            runFFmpegArguments(arguments, shouldCancel)
+                    *codecArguments.toTypedArray(), stagedOutput, "-y",
+                ),
+                shouldCancel,
+            )
         }
         if (!conversion.first || !File(stagedOutput).exists()) {
             throw IllegalStateException("automatic conversion failed: ${conversion.second}")

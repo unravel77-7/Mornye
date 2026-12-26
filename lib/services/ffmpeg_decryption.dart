@@ -12,23 +12,11 @@ final _log = AppLogger('FFmpeg');
 
 /// Extension descriptor interpretation and MOV-key container fallbacks.
 abstract final class FFmpegDecryption {
-  static final RegExp _inputFormatPattern = RegExp(r'^[a-z0-9_]+$');
-  static final RegExp _outputExtensionPattern = RegExp(
-    r'^\.[a-z0-9]+$',
-    caseSensitive: false,
-  );
-
-  static String _quoteArgForLegacyExecute(String value) {
-    final escaped = value.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
-    return '"$escaped"';
-  }
-
   static Future<String?> decrypt({
     required String inputPath,
     required DownloadDecryptionDescriptor descriptor,
     bool deleteOriginal = true,
-    Future<FFmpegResult> Function(String)? execute,
-    Future<FFmpegResult> Function(List<String>)? executeArguments,
+    Future<FFmpegResult> Function(List<String>)? execute,
     Future<void> Function(String)? prepareOutput,
   }) async {
     if (descriptor.normalizedStrategy != 'ffmpeg.mov_key') {
@@ -42,11 +30,9 @@ abstract final class FFmpegDecryption {
     return _decryptMovKeyFile(
       inputPath: inputPath,
       decryptionKey: key,
-      inputFormat: descriptor.inputFormat,
-      outputExtension: descriptor.outputExtension,
+      outputExtension: descriptor.normalizedOutputExtension,
       deleteOriginal: deleteOriginal,
-      execute: execute,
-      executeArguments: executeArguments,
+      execute: execute ?? FFmpegExecution.arguments,
       prepareOutput: prepareOutput,
     );
   }
@@ -78,18 +64,22 @@ abstract final class FFmpegDecryption {
     return candidates;
   }
 
-  static String? _preferredExtension(String inputPath, String? requested) {
-    final extension = (requested ?? '').trim();
-    if (extension.isNotEmpty) {
-      if (extension.contains('/') ||
-          extension.contains(r'\') ||
-          extension.contains('..')) {
-        return null;
-      }
-      final normalized = extension.startsWith('.') ? extension : '.$extension';
-      if (!_outputExtensionPattern.hasMatch(normalized)) return null;
-      return normalized.toLowerCase();
-    }
+  /// What an extension may ask for; anything else falls back to the input.
+  static const _outputExtensions = {
+    '.flac',
+    '.m4a',
+    '.mp4',
+    '.mp3',
+    '.opus',
+    '.ogg',
+    '.aac',
+    '.ac3',
+    '.eac3',
+    '.wav',
+  };
+
+  static String _preferredExtension(String inputPath, String? requested) {
+    if (_outputExtensions.contains(requested)) return requested!;
     for (final ext in ['.mp3', '.opus', '.mp4']) {
       if (inputPath.toLowerCase().endsWith(ext)) return ext;
     }
@@ -148,25 +138,14 @@ abstract final class FFmpegDecryption {
   static Future<String?> _decryptMovKeyFile({
     required String inputPath,
     required String decryptionKey,
-    String? inputFormat,
     String? outputExtension,
     required bool deleteOriginal,
-    Future<FFmpegResult> Function(String)? execute,
-    Future<FFmpegResult> Function(List<String>)? executeArguments,
+    required Future<FFmpegResult> Function(List<String>) execute,
     Future<void> Function(String)? prepareOutput,
   }) async {
     final preferredExt = _preferredExtension(inputPath, outputExtension);
-    if (preferredExt == null) {
-      _log.e('Rejected invalid decryption output extension: $outputExtension');
-      return null;
-    }
-    final rawFormat = (inputFormat ?? '').trim();
-    if (rawFormat.isNotEmpty && !_inputFormatPattern.hasMatch(rawFormat)) {
-      _log.e('Rejected invalid decryption input format: $rawFormat');
-      return null;
-    }
-    final demuxer = rawFormat.isNotEmpty ? rawFormat : 'mov';
-    List<String> buildArguments(
+    // The key and paths come from an extension: arguments, never one string.
+    List<String> arguments(
       String outputPath, {
       required bool mapAudioOnly,
       required String key,
@@ -186,23 +165,13 @@ abstract final class FFmpegDecryption {
           ? 'mp4'
           : null;
       return [
-        '-v',
-        'error',
-        '-xerror',
-        '-abort_on',
-        'empty_output',
-        '-decryption_key',
-        key,
-        '-f',
-        demuxer,
-        '-i',
-        inputPath,
+        ...['-v', 'error', '-xerror', '-abort_on', 'empty_output'],
+        ...['-protocol_whitelist', 'file', '-decryption_key', key],
+        ...['-f', 'mov', '-i', inputPath],
         if (mapAudioOnly) ...['-map', '0:a'],
-        '-c',
-        'copy',
+        ...['-c', 'copy'],
         if (muxer != null) ...['-f', muxer],
-        outputPath,
-        '-y',
+        ...[outputPath, '-y'],
       ];
     }
 
@@ -226,26 +195,21 @@ abstract final class FFmpegDecryption {
         deleteOriginal: deleteOriginal,
       );
       plan = output;
-      final args = buildArguments(
-        output.workingPath,
-        mapAudioOnly: extension == '.flac',
-        key: key,
-        forceMov: forceMov,
+      final result = await execute(
+        arguments(
+          output.workingPath,
+          mapAudioOnly: extension == '.flac',
+          key: key,
+          forceMov: forceMov,
+        ),
       );
-      final result = executeArguments != null
-          ? await executeArguments(args)
-          : execute != null
-          ? await execute(args.map(_quoteArgForLegacyExecute).join(' '))
-          : await FFmpegExecution.arguments(args);
       lastResult = result;
       final file = File(output.workingPath);
       return result.success && await file.exists() && await file.length() > 0;
     }
 
     try {
-      final ac4 = demuxer == 'mov'
-          ? await clearAc4SampleEntry(inputPath)
-          : null;
+      final ac4 = await clearAc4SampleEntry(inputPath);
       for (final key in candidates) {
         _log.d('Executing FFmpeg decrypt command (key length: ${key.length})');
         var packaged = false;

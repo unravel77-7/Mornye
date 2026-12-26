@@ -159,13 +159,14 @@ class MornyePlayerActionsSheet extends ConsumerWidget {
         volumeShown ? l10n.nowPlayingHideVolume : l10n.nowPlayingShowVolume,
         volumeShown ? CupertinoIcons.speaker_slash : CupertinoIcons.speaker_2,
       ),
-      _action(
-        context,
-        'sleepTimer',
-        l10n.nowPlayingSleepTimer,
-        CupertinoIcons.moon_zzz,
-        subtitle: sleepTimerSubtitle,
-      ),
+      if (ref.watch(sleepTimerAvailableProvider))
+        _action(
+          context,
+          'sleepTimer',
+          l10n.nowPlayingSleepTimer,
+          CupertinoIcons.moon_zzz,
+          subtitle: sleepTimerSubtitle,
+        ),
     ];
     return _MornyePlayerMenuSurface(
       child: MornyeContextMenu(
@@ -315,13 +316,14 @@ class MornyePlayerActionsSheet extends ConsumerWidget {
                   ? CupertinoIcons.speaker_slash
                   : CupertinoIcons.speaker_2,
             ),
-            _action(
-              context,
-              'sleepTimer',
-              context.l10n.nowPlayingSleepTimer,
-              CupertinoIcons.moon_zzz,
-              subtitle: sleepTimerSubtitle,
-            ),
+            if (ref.watch(sleepTimerAvailableProvider))
+              _action(
+                context,
+                'sleepTimer',
+                context.l10n.nowPlayingSleepTimer,
+                CupertinoIcons.moon_zzz,
+                subtitle: sleepTimerSubtitle,
+              ),
             _action(
               context,
               'external',

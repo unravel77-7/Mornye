@@ -49,31 +49,26 @@ internal fun NativeDownloadFinalizer.finalizeDecryption(
             for ((candidateOutput, mapAudioOnly, forceMov) in attempts) {
                 val stagedOutput = stagedConversionPath(candidateOutput)
                 try {
-                    val args = mutableListOf(
-                        "-v", "error",
-                        "-decryption_key", candidate,
-                        "-f", inputFormat,
-                        "-i", localInput,
-                    )
-                    if (mapAudioOnly) {
-                        args.add("-map")
-                        args.add("0:a")
+                    // Force the flac muxer when the target extension is
+                    // .flac. Without this override FFmpeg keeps the ISO-BMFF
+                    // stream layout, producing FLAC-in-MP4 under a .flac
+                    // filename which downstream native FLAC tag writers
+                    // cannot read.
+                    val muxer = when {
+                        forceMov -> "mov"
+                        candidateOutput.lowercase(Locale.ROOT).endsWith(".flac") -> "flac"
+                        else -> null
                     }
-                    args.add("-c")
-                    args.add("copy")
-                    when {
-                        forceMov -> {
-                            args.add("-f")
-                            args.add("mov")
-                        }
-                        candidateOutput.lowercase(Locale.ROOT).endsWith(".flac") -> {
-                            args.add("-f")
-                            args.add("flac")
-                        }
+                    val arguments = buildList {
+                        addAll(listOf("-v", "error", "-protocol_whitelist", "file"))
+                        addAll(listOf("-decryption_key", candidate))
+                        addAll(listOf("-f", inputFormat, "-i", localInput))
+                        if (mapAudioOnly) addAll(listOf("-map", "0:a"))
+                        addAll(listOf("-c", "copy"))
+                        if (muxer != null) addAll(listOf("-f", muxer))
+                        addAll(listOf(stagedOutput, "-y"))
                     }
-                    args.add(stagedOutput)
-                    args.add("-y")
-                    val result = runFFmpegArguments(args.toTypedArray(), shouldCancel)
+                    val result = runFFmpegArguments(arguments.toTypedArray(), shouldCancel)
                     lastOutput = result.second
                     if (result.first && File(stagedOutput).exists() &&
                         promoteStagedConversion(stagedOutput, candidateOutput)

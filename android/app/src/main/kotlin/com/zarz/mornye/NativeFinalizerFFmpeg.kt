@@ -42,14 +42,14 @@ internal fun NativeDownloadFinalizer.formatForPath(path: String): String {
 }
 
 internal fun NativeDownloadFinalizer.scanReplayGain(path: String, shouldCancel: () -> Boolean = { false }): NativeDownloadFinalizer.ReplayGainScan? {
-    val arguments = arrayOf(
-        "-hide_banner", "-nostats", "-loglevel", "info",
-        "-i", path,
-        "-map", "0:a:0", "-vn", "-sn", "-dn",
-        "-af", "ebur128=peak=true:framelog=quiet",
-        "-f", "null", "-",
+    val result = runFFmpegArguments(
+        arrayOf(
+            "-hide_banner", "-nostats", "-loglevel", "info", "-i", path,
+            "-map", "0:a:0", "-vn", "-sn", "-dn",
+            "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-",
+        ),
+        shouldCancel,
     )
-    val result = runFFmpegArguments(arguments, shouldCancel)
     val output = result.second
     if (!result.first) {
         val diagnostic = output.lineSequence()
@@ -80,10 +80,7 @@ internal fun NativeDownloadFinalizer.scanReplayGain(path: String, shouldCancel: 
     )
 }
 
-internal fun NativeDownloadFinalizer.runFFmpeg(command: String, shouldCancel: () -> Boolean = { false }): Pair<Boolean, String> {
-    return runFFmpegArguments(FFmpegKitConfig.parseArguments(command), shouldCancel)
-}
-
+// Argument lists only: names, keys and paths may come from an extension.
 internal fun NativeDownloadFinalizer.runFFmpegArguments(arguments: Array<String>, shouldCancel: () -> Boolean = { false }, trackFinalizerSession: Boolean = true): Pair<Boolean, String> {
     checkCancelled(shouldCancel)
     installNativeFFmpegCallbackFilter()
@@ -215,14 +212,13 @@ internal fun NativeDownloadFinalizer.shouldForceContainerConversion(input: Nativ
 }
 
 internal fun NativeDownloadFinalizer.probePrimaryAudioCodec(path: String, shouldCancel: () -> Boolean = { false }): String {
-    val arguments = arrayOf(
-        "-hide_banner", "-nostdin",
-        "-i", path,
-        "-map", "0:a:0",
-        "-frames:a", "1",
-        "-f", "null", "-",
+    val result = runFFmpegArguments(
+        arrayOf(
+            "-hide_banner", "-nostdin", "-i", path,
+            "-map", "0:a:0", "-frames:a", "1", "-f", "null", "-",
+        ),
+        shouldCancel,
     )
-    val result = runFFmpegArguments(arguments, shouldCancel)
     val output = result.second
     val match = Regex("Audio:\\s*([^,\\s]+)", RegexOption.IGNORE_CASE).find(output)
     return match?.groupValues?.getOrNull(1)

@@ -13,11 +13,14 @@ import 'package:mornye/providers/smart_shuffle_provider.dart';
 import 'package:mornye/services/smart_shuffle/models/smart_shuffle_models.dart';
 import 'package:mornye/ui/smart_shuffle/smart_shuffle_widgets.dart';
 import 'package:mornye/utils/desktop_platform.dart';
+import 'package:mornye/widgets/desktop/compact_menu.dart' show CompactMenuPress;
+import 'package:mornye/widgets/mornye_context_menu.dart';
 import 'package:mornye/widgets/mornye_queue_panel_row.dart';
 import 'package:mornye/widgets/mornye_squircle_border.dart';
 import 'package:mornye/widgets/player_kinds/player_kind_state.dart';
 import 'package:mornye/widgets/player_queue_artwork.dart';
 import 'package:mornye/widgets/player_queue_dismissible.dart';
+import 'package:mornye/widgets/queue_actions.dart';
 import 'package:mornye/widgets/queue_save_playlist.dart';
 import 'package:mornye/widgets/queue_swipe.dart';
 import 'package:mornye/widgets/scaled_drag_proxy.dart';
@@ -109,6 +112,30 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
     )?.writeState(context, place, identifier: _placeId);
   }
 
+  /// The queue's own actions, in a menu at the button that opened it.
+  Future<void> _showActions(
+    BuildContext button,
+    List<(IconData, String, VoidCallback)> actions,
+  ) async {
+    final action = await showMornyeContextMenu<VoidCallback>(
+      context: button,
+      builder: (menu) => MornyeContextMenu(
+        dense: true,
+        groups: [
+          [
+            for (final (icon, label, run) in actions)
+              MornyeMenuAction(
+                icon: icon,
+                label: label,
+                onPressed: () => Navigator.of(menu).pop(run),
+              ),
+          ],
+        ],
+      ),
+    );
+    if (mounted) action?.call();
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = widget.colorScheme;
@@ -135,11 +162,36 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
     final autoplay = ref.watch(settingsProvider.select((s) => s.autoplay));
     // Locked: no reordering or swiping songs away here; adding still works.
     final locked = ref.watch(settingsProvider.select((s) => s.queueLocked));
+    // A device that does not take queue edits keeps its order as well.
+    final fixed = locked || !(ref.watch(queueEditableProvider).value ?? true);
     final songs = ref.watch(playerMediaKindProvider).isSong;
     final swipeToPlayNext = queueEntrySwipeEnabled(ref);
     final type = Theme.of(context).textTheme;
     final fg = widget.foreground;
     final panelLook = widget.panel;
+    final previous = ref.watch(previousQueueAvailableProvider).value ?? false;
+    final actions = <(IconData, String, VoidCallback)>[
+      // Playlists are for songs.
+      if (songs && queue.isNotEmpty)
+        (
+          Icons.playlist_add,
+          context.l10n.queueSaveAsPlaylist,
+          () => saveQueueAsPlaylist(context, ref),
+        ),
+      // The computer's panel has its own Clear beside the title.
+      if (!panelLook && start > 0 && count > 0 && !fixed)
+        (
+          Icons.playlist_remove,
+          context.l10n.queueClear,
+          () => clearUpNext(context, controller, queue.sublist(start)),
+        ),
+      if (previous)
+        (
+          Icons.history,
+          context.l10n.queuePrevious,
+          () => goToPreviousQueue(context, controller),
+        ),
+    ];
     // Content on a selected mode button, which is filled with [fg].
     final onFg = ThemeData.estimateBrightnessForColor(fg) == Brightness.light
         ? Colors.black
@@ -416,7 +468,7 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                       ),
                       // Measured: Clear is 13 pt systemRed on the title's
                       // baseline.
-                      if (panelLook && count > 0 && !locked)
+                      if (panelLook && count > 0 && !fixed)
                         Padding(
                           padding: const EdgeInsetsDirectional.only(
                             top: 3.75,
@@ -426,7 +478,9 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                             key: const ValueKey('queue-panel-clear'),
                             padding: EdgeInsets.zero,
                             minimumSize: Size.zero,
-                            onPressed: () => controller.removeQueuedItems(
+                            onPressed: () => clearUpNext(
+                              context,
+                              controller,
                               queue.sublist(start),
                             ),
                             child: Text(
@@ -440,24 +494,6 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                               ),
                             ),
                           ),
-                        ),
-                      if (songs)
-                        IconButton(
-                          tooltip: context.l10n.queueSaveAsPlaylist,
-                          style: IconButton.styleFrom(
-                            minimumSize: Size.square(panelLook ? 28 : 44),
-                            fixedSize: panelLook ? const Size.square(28) : null,
-                            padding: panelLook ? EdgeInsets.zero : null,
-                            foregroundColor: fg,
-                            disabledForegroundColor: fg.withValues(alpha: 0.38),
-                          ),
-                          icon: Icon(
-                            CupertinoIcons.text_badge_plus,
-                            size: panelLook ? 17 : 20,
-                          ),
-                          onPressed: queue.isEmpty
-                              ? null
-                              : () => saveQueueAsPlaylist(context, ref),
                         ),
                       // A toggle: a fill marks it on, as on the mode buttons.
                       Semantics(
@@ -487,6 +523,31 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                               .setQueueLocked(!locked),
                         ),
                       ),
+                      if (actions.isNotEmpty)
+                        Builder(
+                          builder: (button) => CompactMenuPress(
+                            onOpen: () => _showActions(button, actions),
+                            builder: (context, onPressed) => IconButton(
+                              key: const ValueKey('queue-more'),
+                              tooltip: MaterialLocalizations.of(
+                                context,
+                              ).moreButtonTooltip,
+                              style: IconButton.styleFrom(
+                                minimumSize: Size.square(panelLook ? 28 : 44),
+                                fixedSize: panelLook
+                                    ? const Size.square(28)
+                                    : null,
+                                padding: panelLook ? EdgeInsets.zero : null,
+                                foregroundColor: fg,
+                              ),
+                              icon: Icon(
+                                CupertinoIcons.ellipsis,
+                                size: panelLook ? 17 : 20,
+                              ),
+                              onPressed: onPressed,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -526,7 +587,7 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
               key: _listKey,
               itemCount: count,
               onReorderItem: (oldIndex, newIndex) {
-                if (!locked) {
+                if (!fixed) {
                   controller.moveQueueItem(start + oldIndex, start + newIndex);
                 }
               },
@@ -562,13 +623,13 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                       item: item,
                       index: start + index,
                       first: start,
-                      locked: locked,
+                      locked: fixed,
                       anchor: anchor,
                     ),
                   );
                   return KeyedSubtree(
                     key: ObjectKey(item),
-                    child: locked
+                    child: fixed
                         ? row
                         : ReorderableDragStartListener(
                             index: index,
@@ -578,7 +639,7 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                 }
                 return PlayerQueueDismissible(
                   key: ObjectKey(item),
-                  enabled: !locked,
+                  enabled: !fixed,
                   onRemove: () => controller.removeQueuedItem(item),
                   playNext: swipeToPlayNext
                       ? queueEntrySwipe(controller, item)
@@ -644,7 +705,7 @@ class _MornyePlayerQueueState extends ConsumerState<MornyePlayerQueue> {
                                 },
                               )
                             : null;
-                        final dragHandle = locked
+                        final dragHandle = fixed
                             ? null
                             : ReorderableDragStartListener(
                                 index: index,
